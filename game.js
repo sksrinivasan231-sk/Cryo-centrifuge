@@ -322,6 +322,12 @@
     iconSoundOn: document.getElementById('iconSoundOn'),
     iconSoundOff: document.getElementById('iconSoundOff'),
     restartBtn: document.getElementById('restartBtn'),
+    openLevelsBtn: document.getElementById('openLevelsBtn'),
+    levelSelectOverlay: document.getElementById('levelSelectOverlay'),
+    closeLevelsBtn: document.getElementById('closeLevelsBtn'),
+    lvlCard1: document.getElementById('lvlCard1'),
+    lvlCard2: document.getElementById('lvlCard2'),
+    lvlCard2Status: document.getElementById('lvlCard2Status'),
     pauseBtn: document.getElementById('pauseBtn'),
     pauseOverlay: document.getElementById('pauseOverlay'),
     resumeBtn: document.getElementById('resumeBtn'),
@@ -3351,7 +3357,35 @@
   function updateLevelButtons() {
     ui.selectLvl1Btn.style.borderColor = state.level === 1 ? 'rgba(56,232,255,0.85)' : '';
     ui.selectLvl2Btn.style.borderColor = state.level === 2 ? 'rgba(185,255,240,0.85)' : '';
+    if (ui.lvlCard2Status) {
+      ui.lvlCard2Status.textContent = state.level2Unlocked ? 'UNLOCKED' : 'LOCKED';
+      ui.lvlCard2Status.style.color = state.level2Unlocked ? '#b9fff0' : '#ffb53d';
+    }
+    if (ui.lvlCard2) {
+      ui.lvlCard2.style.borderColor = state.level2Unlocked ? 'rgba(185,255,240,0.72)' : 'rgba(255,181,61,0.38)';
+      ui.lvlCard2.style.opacity = state.level2Unlocked ? '1' : '0.78';
+    }
   }
+
+  ui.openLevelsBtn.addEventListener('click', () => {
+    updateLevelButtons();
+    ui.levelSelectOverlay.classList.remove('hidden');
+  });
+
+  ui.closeLevelsBtn.addEventListener('click', () => {
+    ui.levelSelectOverlay.classList.add('hidden');
+  });
+
+  ui.lvlCard1.addEventListener('click', () => {
+    ui.levelSelectOverlay.classList.add('hidden');
+    startGame(1);
+  });
+
+  ui.lvlCard2.addEventListener('click', () => {
+    if (!state.level2Unlocked) return;
+    ui.levelSelectOverlay.classList.add('hidden');
+    startGame(2);
+  });
 
   ui.selectLvl1Btn.addEventListener('click', () => {
     state.level = 1;

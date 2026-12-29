@@ -60,6 +60,7 @@
             <line x1="17" y1="9" x2="23" y2="15"></line>
           </svg>
         </button>
+        <button class="hud-btn" id="openLevelsBtn" type="button" title="Select Level" style="height:46px; padding:0 12px;">LEVELS</button>
         <button class="hud-btn icon-btn" id="pauseBtn" type="button" title="Pause / Resume (P / Esc)" aria-label="Pause Game">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
             <rect x="6" y="4" width="4" height="16" rx="1"></rect>
@@ -119,6 +120,27 @@
           </svg>
         </button>
         <div class="overlay-hint">Press <kbd>SPACE</kbd> or <kbd>ENTER</kbd> to start</div>
+      </div>
+    </section>
+
+    <!-- Level Select Overlay -->
+    <section class="overlay hidden" id="levelSelectOverlay">
+      <div class="overlay-card" style="width:min(440px,92vw);">
+        <div class="eyebrow">CRYO VAULT SECTORS</div>
+        <h2 class="title" style="font-size:30px; margin-bottom:18px;">SELECT LEVEL</h2>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:20px;">
+          <button class="hud-btn" id="lvlCard1" type="button" style="height:auto; flex-direction:column; padding:16px 12px; gap:6px; border-color:rgba(56,232,255,0.75);">
+            <span style="font-family:var(--font-mono); font-size:15px; font-weight:800;">LEVEL 1</span>
+            <span style="font-size:10px; color:#b9fff0; letter-spacing:0.12em;">UNLOCKED</span>
+            <span style="font-size:10px; color:#8eb4c8;">Goal: 1,500 pts</span>
+          </button>
+          <button class="hud-btn" id="lvlCard2" type="button" style="height:auto; flex-direction:column; padding:16px 12px; gap:6px;">
+            <span style="font-family:var(--font-mono); font-size:15px; font-weight:800;">LEVEL 2</span>
+            <span id="lvlCard2Status" style="font-size:10px; color:#ffb53d; letter-spacing:0.12em;">LOCKED</span>
+            <span style="font-size:10px; color:#8eb4c8;">Goal: 3,500 pts</span>
+          </button>
+        </div>
+        <button class="hud-btn" id="closeLevelsBtn" type="button" style="height:40px; min-width:140px;">BACK</button>
       </div>
     </section>
 
