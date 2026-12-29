@@ -60,6 +60,12 @@
             <line x1="17" y1="9" x2="23" y2="15"></line>
           </svg>
         </button>
+        <button class="hud-btn icon-btn" id="pauseBtn" type="button" title="Pause / Resume (P / Esc)" aria-label="Pause Game">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+            <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+            <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+          </svg>
+        </button>
         <button class="hud-btn restart-btn" id="restartBtn" type="button" title="Restart (R)">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
@@ -113,6 +119,19 @@
           </svg>
         </button>
         <div class="overlay-hint">Press <kbd>SPACE</kbd> or <kbd>ENTER</kbd> to start</div>
+      </div>
+    </section>
+
+    <!-- Pause Overlay -->
+    <section class="overlay hidden" id="pauseOverlay">
+      <div class="overlay-card" style="width:min(360px,90vw);">
+        <div class="eyebrow">ROTOR STANDBY</div>
+        <h2 class="title" style="font-size:34px; margin-bottom:20px;">PAUSED</h2>
+        <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
+          <button class="primary-btn" id="resumeBtn" type="button" style="min-width:140px; height:44px;">RESUME</button>
+          <button class="hud-btn" id="pauseRetryBtn" type="button" style="height:44px;">RETRY</button>
+        </div>
+        <div class="overlay-hint">Press <kbd>P</kbd> or <kbd>ESC</kbd> to resume · <kbd>R</kbd> to restart</div>
       </div>
     </section>
 

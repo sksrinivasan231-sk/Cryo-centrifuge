@@ -322,6 +322,10 @@
     iconSoundOn: document.getElementById('iconSoundOn'),
     iconSoundOff: document.getElementById('iconSoundOff'),
     restartBtn: document.getElementById('restartBtn'),
+    pauseBtn: document.getElementById('pauseBtn'),
+    pauseOverlay: document.getElementById('pauseOverlay'),
+    resumeBtn: document.getElementById('resumeBtn'),
+    pauseRetryBtn: document.getElementById('pauseRetryBtn'),
     titleOverlay: document.getElementById('titleOverlay'),
     endOverlay: document.getElementById('endOverlay'),
     selectLvl1Btn: document.getElementById('selectLvl1Btn'),
@@ -1498,7 +1502,19 @@
 
     ui.titleOverlay.classList.add('hidden');
     ui.endOverlay.classList.add('hidden');
+    ui.pauseOverlay.classList.add('hidden');
     updateHud();
+  }
+
+  function togglePause() {
+    if (state.mode === 'playing') {
+      state.mode = 'paused';
+      state.braking = false;
+      ui.pauseOverlay.classList.remove('hidden');
+    } else if (state.mode === 'paused') {
+      state.mode = 'playing';
+      ui.pauseOverlay.classList.add('hidden');
+    }
   }
 
   function endGame(isVictory = false) {
@@ -1533,7 +1549,7 @@
     ui.endScore.textContent = state.score.toLocaleString();
     ui.endEyebrow.textContent = state.victory
       ? `LEVEL ${state.level} VICTORY`
-      : (state.newBest ? 'EXTRACTION RECORD' : 'CYCLE COMPLETE');
+      : 'OUT OF TIME — RETRY';
     ui.newBestBadge.classList.toggle('hidden', !state.newBest);
     ui.levelUnlockBadge.classList.toggle('hidden', !unlockedNow);
     ui.nextLevelBtn.classList.toggle('hidden', !(state.level2Unlocked && state.level === 1));
@@ -1552,6 +1568,7 @@
   // Update Loop
   // ============================================================================
   function update(dt) {
+    if (state.mode === 'paused') return;
     state.time += dt;
     state.turbineAngle += dt * (state.mode === 'playing' ? 0.28 : 0.14);
 
@@ -1751,8 +1768,12 @@
       }
     }
 
-    // Countdown timer
+    // Countdown timer & instant win check when goal reached
     if (state.mode === 'playing') {
+      if (state.score >= LEVEL_GOALS[state.level]) {
+        endGame(true);
+        return;
+      }
       state.timeLeft -= dt;
       const whole = Math.ceil(state.timeLeft);
       if (whole < state.lastWholeSec && whole > 0 && whole <= 10) {
@@ -1760,7 +1781,7 @@
       }
       state.lastWholeSec = whole;
       if (state.timeLeft <= 0) {
-        endGame();
+        endGame(false);
       }
     }
 
@@ -3267,8 +3288,12 @@
       toggleMute();
       return;
     }
+    if (code === 'KeyP' || code === 'Escape') {
+      togglePause();
+      return;
+    }
     if (code === 'KeyR') {
-      startGame();
+      startGame(state.level);
       return;
     }
 
@@ -3344,6 +3369,18 @@
     buildFractures();
     updateLevelButtons();
     updateHud();
+  });
+
+  ui.pauseBtn.addEventListener('click', () => {
+    togglePause();
+  });
+
+  ui.resumeBtn.addEventListener('click', () => {
+    togglePause();
+  });
+
+  ui.pauseRetryBtn.addEventListener('click', () => {
+    startGame(state.level);
   });
 
   ui.restartBtn.addEventListener('click', () => {
