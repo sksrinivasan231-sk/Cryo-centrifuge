@@ -2258,6 +2258,21 @@
       const ey = cy + Math.sin(center) * rMid;
       drawOreShape(ctx, ex, ey, Math.max(6.5, (ro - ri) * 0.24), type, center + Math.PI / 2, true);
 
+      // Ore-specific label on Outer Collector Ring bays
+      if (isOuter) {
+        ctx.save();
+        ctx.translate(cx + Math.cos(center) * (ro + 10), cy + Math.sin(center) * (ro + 10));
+        const flip = Math.cos(center) < 0 ? center + Math.PI : center;
+        ctx.rotate(flip);
+        ctx.font = '800 9px "Cascadia Code", "Consolas", ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = isTargetGood ? '#ffffff' : def.color;
+        ctx.globalAlpha = isTargetGood ? 0.95 : 0.72;
+        ctx.fillText(def.label, 0, 0);
+        ctx.restore();
+      }
+
       // Flush-lit indicator notch on inner ring bays
       if (!isOuter && state.flushPips[i]) {
         const px = cx + Math.cos(center) * (ro - 3);
