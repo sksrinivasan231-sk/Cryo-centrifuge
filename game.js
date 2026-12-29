@@ -11,7 +11,7 @@
   const ROUND_DURATION = 75.0;
   const STORAGE_KEY = 'cryo_centrifuge_best_v1';
 
-  // Ore definitions (color + shape + scoring identity)
+  // Ore definitions (color + shape + density physics)
   const ORES = {
     cobalt: {
       id: 'cobalt',
@@ -23,6 +23,7 @@
       glow: 'rgba(56, 232, 255, 0.55)',
       sides: 6,
       shape: 'hex',
+      density: 1.0,
     },
     amber: {
       id: 'amber',
@@ -34,6 +35,7 @@
       glow: 'rgba(255, 181, 61, 0.55)',
       sides: 4,
       shape: 'diamond',
+      density: 1.45,
     },
     rose: {
       id: 'rose',
@@ -45,6 +47,7 @@
       glow: 'rgba(255, 81, 156, 0.55)',
       sides: 3,
       shape: 'tri',
+      density: 0.72,
     },
     prism: {
       id: 'prism',
@@ -56,6 +59,7 @@
       glow: 'rgba(185, 255, 240, 0.72)',
       sides: 4,
       shape: 'star',
+      density: 0.52,
     },
     slag: {
       id: 'slag',
@@ -67,6 +71,7 @@
       glow: 'rgba(255, 76, 59, 0.52)',
       sides: 7,
       shape: 'slag',
+      density: 2.2,
     },
   };
 
@@ -1238,30 +1243,45 @@
       state.coolant = Math.min(1, state.coolant + dt * 0.28);
     }
 
-    // Player-controlled Centrifuge Rotation (A/D, Arrow keys, or Mouse angle)
-    const prevDrumAngle = state.drumAngle;
+    // Player-controlled Centrifuge Rotation with real angular velocity, torque & friction
     if (state.mode === 'playing') {
       const keyDir = (state.keys.right ? 1 : 0) - (state.keys.left ? 1 : 0);
       if (keyDir !== 0) {
         state.inputMode = 'keyboard';
-        const turnSpeed = wantBrake ? 2.15 : 3.45;
-        state.drumTargetAngle = normalizeAngle(state.drumTargetAngle + keyDir * turnSpeed * dt);
+        const torque = wantBrake ? 12.5 : 22.0;
+        state.drumAngularVel += keyDir * torque * dt;
       } else if (state.inputMode === 'mouse') {
         state.drumTargetAngle = state.pointerAngle;
+        const dDrum = angleDiff(state.drumTargetAngle, state.drumAngle);
+        // Spring-damper PD torque for smooth, weighty mouse tracking
+        const stiffness = wantBrake ? 48 : 82;
+        const damping = wantBrake ? 11 : 12.5;
+        state.drumAngularVel += (dDrum * stiffness - state.drumAngularVel * damping) * dt;
       }
-      const dDrum = angleDiff(state.drumTargetAngle, state.drumAngle);
-      state.drumAngle = normalizeAngle(state.drumAngle + dDrum * (1 - Math.exp(-dt * 19)));
+
+      // Bearing & cryogenic fluid friction (stronger while Cryo-Brake is held)
+      const friction = keyDir !== 0
+        ? (wantBrake ? 4.2 : 3.2)
+        : (state.inputMode === 'keyboard' ? (wantBrake ? 7.5 : 4.8) : 0.8);
+      state.drumAngularVel *= Math.exp(-friction * dt);
+
+      const maxVel = wantBrake ? 4.0 : 8.2;
+      state.drumAngularVel = clamp(state.drumAngularVel, -maxVel, maxVel);
+      if (Math.abs(state.drumAngularVel) < 0.008 && keyDir === 0) {
+        state.drumAngularVel = 0;
+      }
+      state.drumAngle = normalizeAngle(state.drumAngle + state.drumAngularVel * dt);
+      state.drumTargetAngle = state.drumAngle;
     } else {
       // Gentle showcase rotation on title / end screen
-      state.drumAngle = normalizeAngle(state.drumAngle + dt * 0.42);
+      state.drumAngularVel = lerp(state.drumAngularVel, 0.42, 1 - Math.exp(-dt * 4));
+      state.drumAngle = normalizeAngle(state.drumAngle + state.drumAngularVel * dt);
       state.drumTargetAngle = state.drumAngle;
     }
 
-    const rawVel = dt > 0.0001 ? clamp(angleDiff(state.drumAngle, prevDrumAngle) / dt, -8, 8) : 0;
-    state.drumAngularVel = lerp(state.drumAngularVel, rawVel, 1 - Math.exp(-dt * 12));
-    // Maintain a lively baseline vortex swirl inside the drum, boosted by player rotation
+    // Smooth vortex swirl velocity inside the drum, driven by real drum angular velocity
     const swirlTarget = state.drumAngularVel + (Math.abs(state.drumAngularVel) < 0.25 ? 0.55 : 0);
-    state.drumSpeed = lerp(state.drumSpeed, swirlTarget, 1 - Math.exp(-dt * 5));
+    state.drumSpeed = lerp(state.drumSpeed, swirlTarget, 1 - Math.exp(-dt * 6));
 
     // Gentle opposing orbital drift on the two outer collector rings
     const brakeScale = wantBrake ? 0.22 : 1.0;
@@ -1357,37 +1377,48 @@
     const oreR = Math.max(8, S * 0.056);
     const maxDist = Math.max(12, drumR - oreR - 3);
     const omega = state.drumSpeed;
+    const absOmega = Math.abs(omega);
 
     for (let i = 0; i < state.tumblers.length; i++) {
       const o = state.tumblers[i];
+      const def = ORES[o.type];
+      const density = def ? def.density : 1.0;
       const dist = Math.hypot(o.x, o.y) || 0.001;
       const nx = o.x / dist;
       const ny = o.y / dist;
       const tx = -ny;
       const ty = nx;
 
-      // Centrifugal outward push + swirling tangential drag responding to player spin
-      const absOmega = Math.abs(omega);
-      const accelOut = absOmega * absOmega * dist * 0.72 + S * 0.22;
-      const swirlTarget = dist * omega * 0.92;
+      // Density-driven centrifugal stratification:
+      // Heavy ores (slag 2.2, amber 1.45) are flung hard to the outer rim;
+      // Light ores (rose 0.72, prism 0.52) float closer to the inner vortex hub.
+      const centrifugal = absOmega * absOmega * dist * (0.48 + density * 0.58);
+      const buoyancyIn = (1.15 - density) * absOmega * S * 0.14;
+      const radialAccel = (centrifugal - buoyancyIn + S * 0.09 * density) / Math.max(0.65, density * 0.55);
+
+      // Tangential swirl coupling (heavier ores lag slightly more on sudden spin changes)
+      const swirlTarget = dist * omega * (0.94 - Math.min(0.18, density * 0.05));
       const currSwirl = o.vx * tx + o.vy * ty;
-      const tangentialForce = (swirlTarget - currSwirl) * 4.5;
+      const swirlCoupling = (4.8 / Math.sqrt(density)) * (swirlTarget - currSwirl);
 
-      o.vx += (nx * accelOut + tx * tangentialForce) * dt;
-      o.vy += (ny * accelOut + ty * tangentialForce) * dt;
+      o.vx += (nx * radialAccel + tx * swirlCoupling) * dt;
+      o.vy += (ny * radialAccel + ty * swirlCoupling) * dt;
 
-      // Gentle turbulence so mixed ores keep cycling naturally
-      o.vx += Math.sin(state.time * 2.1 + i * 1.7) * 14 * dt;
-      o.vy += Math.cos(state.time * 1.9 + i * 2.3) * 14 * dt;
+      // Gentle cryogenic turbulence so mixed ores keep tumbling naturally
+      const turb = (14 + absOmega * 3.5) / Math.sqrt(density);
+      o.vx += Math.sin(state.time * 2.1 + i * 1.7) * turb * dt;
+      o.vy += Math.cos(state.time * 1.9 + i * 2.3) * turb * dt;
 
-      o.vx *= Math.pow(0.32, dt);
-      o.vy *= Math.pow(0.32, dt);
+      // Fluid drag inside chilled slurry
+      const drag = 1.05 + 0.35 / density;
+      o.vx *= Math.exp(-drag * dt);
+      o.vy *= Math.exp(-drag * dt);
 
       o.x += o.vx * dt;
       o.y += o.vy * dt;
-      o.rot += (o.vrot + omega * 0.65) * dt;
+      o.rot += (o.vrot + omega * (0.55 + 0.25 / density)) * dt;
 
-      // Clamp to inner centrifuge drum wall
+      // Clamp to inner centrifuge drum wall with wall friction
       const nd = Math.hypot(o.x, o.y);
       if (nd > maxDist) {
         const ux = o.x / nd;
@@ -1396,13 +1427,21 @@
         o.y = uy * maxDist;
         const vn = o.vx * ux + o.vy * uy;
         if (vn > 0) {
-          o.vx -= 1.38 * vn * ux;
-          o.vy -= 1.38 * vn * uy;
+          const bounce = 0.28 + 0.2 / density;
+          o.vx -= (1 + bounce) * vn * ux;
+          o.vy -= (1 + bounce) * vn * uy;
         }
+        // Wall friction couples ore tangential velocity closer to drum rim speed
+        const wtx = -uy;
+        const wty = ux;
+        const vt = o.vx * wtx + o.vy * wty;
+        const rimSpeed = nd * omega;
+        o.vx += (rimSpeed - vt) * wtx * Math.min(1, dt * 6.5);
+        o.vy += (rimSpeed - vt) * wty * Math.min(1, dt * 6.5);
       }
     }
 
-    // Soft circle-circle separation so ores pack and jostle vividly
+    // Mass-weighted circle-circle separation (heavy ores displace light ores more)
     const minSep = oreR * 1.88;
     const minSepSq = minSep * minSep;
     for (let i = 0; i < state.tumblers.length; i++) {
@@ -1414,13 +1453,18 @@
         const dSq = dx * dx + dy * dy;
         if (dSq > 0.0001 && dSq < minSepSq) {
           const d = Math.sqrt(dSq);
-          const overlap = (minSep - d) * 0.5;
+          const overlap = minSep - d;
           const ux = dx / d;
           const uy = dy / d;
-          a.x -= ux * overlap;
-          a.y -= uy * overlap;
-          b.x += ux * overlap;
-          b.y += uy * overlap;
+          const invA = 1 / (ORES[a.type]?.density || 1);
+          const invB = 1 / (ORES[b.type]?.density || 1);
+          const invSum = invA + invB;
+          const shareA = invA / invSum;
+          const shareB = invB / invSum;
+          a.x -= ux * overlap * shareA;
+          a.y -= uy * overlap * shareA;
+          b.x += ux * overlap * shareB;
+          b.y += uy * overlap * shareB;
         }
       }
     }
@@ -1884,15 +1928,32 @@
     ctx.clip();
     ctx.rotate(state.drumAngle);
 
-    // Spiral cryo flow lines
+    // Faint density stratification zone rings inside drum floor
+    ctx.save();
+    ctx.setLineDash([3, 7]);
+    ctx.strokeStyle = 'rgba(120, 215, 240, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(0, 0, rIn * 0.48, 0, TAU);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, rIn * 0.74, 0, TAU);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // Spiral cryo flow lines (intensity scales with live spin speed)
+    const spinNorm = clamp(Math.abs(state.drumAngularVel) / 6.5, 0, 1);
     for (let i = 0; i < 6; i++) {
       ctx.save();
       ctx.rotate((i * TAU) / 6);
-      ctx.strokeStyle = i % 2 === 0 ? 'rgba(56, 232, 255, 0.18)' : 'rgba(185, 255, 240, 0.1)';
-      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = i % 2 === 0
+        ? `rgba(56, 232, 255, ${(0.16 + spinNorm * 0.34).toFixed(3)})`
+        : `rgba(185, 255, 240, ${(0.08 + spinNorm * 0.24).toFixed(3)})`;
+      ctx.lineWidth = 2.2 + spinNorm * 1.6;
       ctx.beginPath();
       ctx.moveTo(rIn * 0.16, 0);
-      ctx.quadraticCurveTo(rIn * 0.56, rIn * 0.26, rIn * 0.96, rIn * 0.06);
+      ctx.quadraticCurveTo(rIn * 0.56, rIn * (0.22 + spinNorm * 0.12), rIn * 0.96, rIn * 0.06);
       ctx.stroke();
       ctx.restore();
     }
@@ -1905,7 +1966,7 @@
     ctx.arc(0, 0, rIn * 0.2, 0, TAU);
     ctx.fillStyle = hubG;
     ctx.fill();
-    ctx.strokeStyle = 'rgba(140, 230, 255, 0.45)';
+    ctx.strokeStyle = spinNorm > 0.55 ? 'rgba(185, 255, 240, 0.8)' : 'rgba(140, 230, 255, 0.45)';
     ctx.lineWidth = 1.6;
     ctx.stroke();
 
@@ -1914,11 +1975,44 @@
       const a = (i * TAU) / 3;
       ctx.beginPath();
       ctx.arc(Math.cos(a) * rIn * 0.11, Math.sin(a) * rIn * 0.11, 2.6, 0, TAU);
-      ctx.fillStyle = state.braking ? '#b9fff0' : '#38e8ff';
+      ctx.fillStyle = state.braking || spinNorm > 0.6 ? '#b9fff0' : '#38e8ff';
       ctx.fill();
     }
 
     ctx.restore();
+
+    // Spin feedback: live angular-velocity arc around the outer bezel
+    if (spinNorm > 0.04) {
+      const sgn = state.drumAngularVel >= 0 ? 1 : -1;
+      const arcSpan = Math.max(0.12, spinNorm * Math.PI * 0.88);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(
+        0,
+        0,
+        rOut + 4.5,
+        sgn > 0 ? state.drumAngle - arcSpan : state.drumAngle,
+        sgn > 0 ? state.drumAngle : state.drumAngle + arcSpan
+      );
+      ctx.strokeStyle = spinNorm > 0.72 ? '#b9fff0' : '#38e8ff';
+      ctx.globalAlpha = 0.28 + spinNorm * 0.58;
+      ctx.lineWidth = 2.6 + spinNorm * 1.4;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Subtle live RPM readout below the center hub
+    if (state.mode === 'playing') {
+      const rpm = Math.round(Math.abs(state.drumAngularVel) * 9.549); // rad/s -> RPM
+      ctx.save();
+      ctx.font = '700 9px "Cascadia Code", "Consolas", ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = spinNorm > 0.6 ? 'rgba(185, 255, 240, 0.82)' : 'rgba(126, 184, 210, 0.6)';
+      ctx.fillText(`${rpm} RPM`, 0, rIn * 0.34);
+      ctx.restore();
+    }
 
     // Draw mixed tumbling ores inside the centrifuge drum
     const oreSize = Math.max(8, S * 0.056);
