@@ -722,22 +722,19 @@
   // ============================================================================
   function buildBumpers() {
     state.bumpers = [];
-    const count = state.level === 2 ? 6 : 3;
-    const rCenter = S * 0.732; // positioned in the channel between Inner & Outer collector rings
-    const halfLen = S * (state.level === 2 ? 0.068 : 0.078);
-    const baseTilt = (34 * Math.PI) / 180;
+    const outerCount = state.level === 2 ? 9 : 6;
+    const rOuter = S * 0.732; // channel between Inner & Outer collector rings
+    const halfOuter = S * (state.level === 2 ? 0.056 : 0.064);
+    const outerTilt = (state.level === 2 ? 38 : 34) * (Math.PI / 180);
 
-    for (let i = 0; i < count; i++) {
-      const a = (i * TAU) / count + (state.level === 2 ? Math.PI / 6 : Math.PI / 3);
-      const mx = cx + Math.cos(a) * rCenter;
-      const my = cy + Math.sin(a) * rCenter;
-      // Alternating angled deflector tilt so shots ricochet sideways into collector bays
-      const tilt = i % 2 === 0 ? baseTilt : -baseTilt;
+    for (let i = 0; i < outerCount; i++) {
+      const a = (i * TAU) / outerCount + (state.level === 2 ? Math.PI / 9 : Math.PI / 6);
+      const mx = cx + Math.cos(a) * rOuter;
+      const my = cy + Math.sin(a) * rOuter;
+      const tilt = i % 2 === 0 ? outerTilt : -outerTilt;
       const segAng = a + Math.PI * 0.5 + tilt;
-      const dx = Math.cos(segAng) * halfLen;
-      const dy = Math.sin(segAng) * halfLen;
-      const nx = -Math.sin(segAng);
-      const ny = Math.cos(segAng);
+      const dx = Math.cos(segAng) * halfOuter;
+      const dy = Math.sin(segAng) * halfOuter;
       state.bumpers.push({
         x1: mx - dx,
         y1: my - dy,
@@ -745,8 +742,35 @@
         y2: my + dy,
         mx,
         my,
-        nx,
-        ny,
+        nx: -Math.sin(segAng),
+        ny: Math.cos(segAng),
+        flash: 0,
+        isLaneWall: false,
+      });
+    }
+
+    // Inner-channel micro-deflector array for complex indirect rebound paths
+    const innerCount = state.level === 2 ? 6 : 3;
+    const rInnerDef = S * 0.495;
+    const halfInner = S * 0.044;
+    const innerTilt = (46 * Math.PI) / 180;
+    for (let i = 0; i < innerCount; i++) {
+      const a = (i * TAU) / innerCount + Math.PI / innerCount;
+      const mx = cx + Math.cos(a) * rInnerDef;
+      const my = cy + Math.sin(a) * rInnerDef;
+      const tilt = i % 2 === 0 ? -innerTilt : innerTilt;
+      const segAng = a + Math.PI * 0.5 + tilt;
+      const dx = Math.cos(segAng) * halfInner;
+      const dy = Math.sin(segAng) * halfInner;
+      state.bumpers.push({
+        x1: mx - dx,
+        y1: my - dy,
+        x2: mx + dx,
+        y2: my + dy,
+        mx,
+        my,
+        nx: -Math.sin(segAng),
+        ny: Math.cos(segAng),
         flash: 0,
         isLaneWall: false,
       });
@@ -757,7 +781,6 @@
       const yInner = S * 0.48;
       const yOuter = S * 0.90;
       const xOffset = S * 0.065;
-      // Top split-lane divider pair
       state.bumpers.push(
         {
           x1: cx - xOffset, y1: cy - yInner, x2: cx - xOffset, y2: cy - yOuter,
@@ -767,7 +790,6 @@
           x1: cx + xOffset, y1: cy - yInner, x2: cx + xOffset, y2: cy - yOuter,
           mx: cx + xOffset, my: cy - (yInner + yOuter) * 0.5, nx: 1, ny: 0, flash: 0, isLaneWall: true,
         },
-        // Bottom split-lane divider pair
         {
           x1: cx - xOffset, y1: cy + yInner, x2: cx - xOffset, y2: cy + yOuter,
           mx: cx - xOffset, my: cy + (yInner + yOuter) * 0.5, nx: -1, ny: 0, flash: 0, isLaneWall: true,
@@ -1752,8 +1774,8 @@
       p.y += p.vy * dt;
       p.rot += p.vrot * dt;
 
-      // Check angled bumper wall collisions for indirect rebounds
-      if (p.bounces < 3) {
+      // Check angled bumper wall collisions for indirect rebounds (up to 5 bounces)
+      if (p.bounces < 5) {
         let hitBumper = null;
         let bestHit = null;
         for (let b = 0; b < state.bumpers.length; b++) {
