@@ -1369,9 +1369,14 @@
         x: fx,
         y: fy,
         r: rad,
-        integrity: 2, // 2 hits to shatter
+        integrity: 2, // 2 hits to shatter during active phase
         flash: 0,
         shattered: false,
+        phase: i % 2 === 0 ? 'warning' : 'dormant',
+        phaseTimer: i * 1.15,
+        dormantDur: 3.0,
+        warningDur: 1.8,
+        activeDur: 4.5,
         spokes,
       });
     }
@@ -1626,7 +1631,23 @@
       state.bumpers[i].flash *= Math.pow(0.04, dt);
     }
     for (let i = 0; i < state.fractures.length; i++) {
-      state.fractures[i].flash *= Math.pow(0.04, dt);
+      const fr = state.fractures[i];
+      fr.flash *= Math.pow(0.04, dt);
+      fr.phaseTimer += dt;
+      if (fr.phase === 'dormant' && fr.phaseTimer >= fr.dormantDur) {
+        fr.phase = 'warning';
+        fr.phaseTimer = 0;
+        fr.shattered = false;
+        fr.integrity = 2;
+      } else if (fr.phase === 'warning' && fr.phaseTimer >= fr.warningDur) {
+        fr.phase = 'active';
+        fr.phaseTimer = 0;
+        spawnShockwave(fr.x, fr.y, fr.r * 0.3, fr.r * 1.35, '#9beeff', 2.2, 0.3);
+      } else if (fr.phase === 'active' && (fr.shattered || fr.phaseTimer >= fr.activeDur)) {
+        fr.phase = 'dormant';
+        fr.phaseTimer = 0;
+        fr.shattered = false;
+      }
     }
 
     state.innerRing.speed = lerp(state.innerRing.speed, innerTargetSpeed, 1 - Math.exp(-dt * 4));
@@ -1899,11 +1920,11 @@
         }
       }
 
-      // Check brittle frost fracture hazard zones
+      // Check active brittle frost fracture hazard zones
       let hitFracture = false;
       for (let f = 0; f < state.fractures.length; f++) {
         const fr = state.fractures[f];
-        if (fr.shattered) continue;
+        if (fr.shattered || fr.phase !== 'active') continue;
         const d = Math.hypot(p.x - fr.x, p.y - fr.y);
         if (d <= fr.r) {
           fr.flash = 1.0;
@@ -2136,6 +2157,46 @@
       if (fr.shattered) continue;
       ctx.save();
       ctx.translate(fr.x, fr.y);
+
+      if (fr.phase === 'dormant') {
+        // Faint safe outline while recharging
+        ctx.setLineDash([4, 8]);
+        ctx.strokeStyle = 'rgba(130, 210, 235, 0.18)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, fr.r * 0.86, 0, TAU);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+        continue;
+      }
+
+      if (fr.phase === 'warning') {
+        // Pulsing warning telegraph with countdown arc before activation
+        const prog = clamp(fr.phaseTimer / fr.warningDur, 0, 1);
+        const blink = 0.5 + 0.5 * Math.sin(state.time * 16);
+        ctx.strokeStyle = `rgba(255, 181, 61, ${(0.35 + blink * 0.45).toFixed(3)})`;
+        ctx.lineWidth = 2.0;
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.arc(0, 0, fr.r, 0, TAU);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.strokeStyle = '#ffb53d';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, fr.r * 0.72, -Math.PI / 2, -Math.PI / 2 + prog * TAU);
+        ctx.stroke();
+
+        ctx.font = '800 8.5px "Cascadia Code", "Consolas", ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#ffe29c';
+        ctx.fillText('!', 0, 0);
+        ctx.restore();
+        continue;
+      }
 
       const pulse = 0.65 + 0.35 * Math.sin(state.time * 4.2 + i * 1.9);
       // Dangerous brittle zone halo
