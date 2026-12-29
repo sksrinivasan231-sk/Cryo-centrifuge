@@ -70,6 +70,14 @@
       </div>
     </header>
 
+    <!-- Slim Telemetry Strip -->
+    <div id="telemetryStrip" style="position:absolute; top:74px; left:50%; transform:translateX(-50%); display:flex; gap:8px; align-items:center; pointer-events:none; z-index:9; font-family:var(--font-mono); font-size:10.5px; letter-spacing:0.08em; white-space:nowrap;">
+      <span class="pill" id="teleFracture">FRACTURE: <strong>SAFE</strong></span>
+      <span class="pill" id="telePower">SPIN: <strong>0%</strong></span>
+      <span class="pill" id="teleAlign">ALIGN: <strong>OFF</strong></span>
+      <span class="pill" id="teleOre">ORES: <strong>0</strong></span>
+    </div>
+
     <!-- Bottom Legend Pills -->
     <footer class="bottom-bar" id="bottomBar">
       <div class="pill"><kbd>A</kbd><kbd>D</kbd> Lane A · <kbd>Q</kbd> Fire</div>

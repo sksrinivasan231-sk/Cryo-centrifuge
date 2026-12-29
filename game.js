@@ -299,6 +299,10 @@
     goalLabel: document.getElementById('goalLabel'),
     goalVal: document.getElementById('goalVal'),
     timerVal: document.getElementById('timerVal'),
+    teleFracture: document.getElementById('teleFracture'),
+    telePower: document.getElementById('telePower'),
+    teleAlign: document.getElementById('teleAlign'),
+    teleOre: document.getElementById('teleOre'),
     timerCard: document.getElementById('timerCard'),
     pips: [
       document.getElementById('pip-0'),
@@ -1332,6 +1336,46 @@
     for (let i = 0; i < 3; i++) {
       ui.pips[i].classList.toggle('active', state.flushPips[i]);
     }
+
+    // Telemetry strip updates
+    let warnCount = 0;
+    let activeCount = 0;
+    for (let i = 0; i < state.fractures.length; i++) {
+      const fr = state.fractures[i];
+      if (fr.shattered) continue;
+      if (fr.phase === 'active') activeCount += 1;
+      else if (fr.phase === 'warning') warnCount += 1;
+    }
+    if (activeCount > 0) {
+      ui.teleFracture.innerHTML = `FRACTURE: <strong style="color:#ff897c">ACTIVE (${activeCount})</strong>`;
+    } else if (warnCount > 0) {
+      ui.teleFracture.innerHTML = `FRACTURE: <strong style="color:#ffb53d">WARN (${warnCount})</strong>`;
+    } else {
+      ui.teleFracture.innerHTML = 'FRACTURE: <strong style="color:#b9fff0">SAFE</strong>';
+    }
+
+    const spinPct = Math.round(clamp(Math.abs(state.drumAngularVel) / 8.2, 0, 1) * 100);
+    ui.telePower.innerHTML = `SPIN: <strong style="color:${spinPct >= 65 ? '#b9fff0' : '#38e8ff'}">${spinPct}%</strong>`;
+
+    if (state.activeOre) {
+      const pred = predictShot(state.drumAngle, state.activeOre.type);
+      const map = {
+        'deep-match': ['DEEP 2.5×', '#b9fff0'],
+        'deep-wild': ['DEEP WILD', '#b9fff0'],
+        'match': ['LOCKED', '#38e8ff'],
+        'wild': ['WILD LOCK', '#b9fff0'],
+        'vent': ['VENT OK', '#b9fff0'],
+        'slag-hit': ['SLAG RISK', '#ff7c6e'],
+        'wrong': ['OFF', '#ff897c'],
+        'miss': ['MISS', '#9bb9ca'],
+      };
+      const [label, col] = map[pred.status] || ['OFF', '#9bb9ca'];
+      ui.teleAlign.innerHTML = `ALIGN: <strong style="color:${col}">${label}</strong>`;
+    } else {
+      ui.teleAlign.innerHTML = 'ALIGN: <strong>—</strong>';
+    }
+
+    ui.teleOre.innerHTML = `ORES: <strong style="color:#eaf8ff">${state.sorted}</strong> · ${Math.min(100, Math.round((state.score / LEVEL_GOALS[state.level]) * 100))}%`;
   }
 
   // ============================================================================
