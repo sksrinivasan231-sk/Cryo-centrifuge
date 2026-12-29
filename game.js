@@ -646,6 +646,14 @@
     drumSpeed: 0,      // smooth swirl magnitude for idle/physics
     drumRecoil: 0,
     nozzleFlash: 0,
+    // Level 2 independent dual-lane centrifuge controls
+    laneB: {
+      angle: 0,
+      vel: 0,
+      recoil: 0,
+      flash: 0,
+      activeOre: null,
+    },
     coolant: 1.0, // 0..1 cryo-brake reserve
     braking: false,
     ejectTimer: 0,
@@ -674,6 +682,8 @@
     keys: {
       left: false,
       right: false,
+      a: false,
+      d: false,
       brake: false,
     },
 
@@ -911,6 +921,55 @@
 
     // Replenish the tumbling mix inside the drum so it always feels brimming
     state.tumblers.push(createTumbler(chooseNextOreType()));
+  }
+
+  function loadNextOreB() {
+    let next = state.tumblers.shift();
+    if (!next) next = createTumbler(chooseNextOreType());
+    state.laneB.activeOre = {
+      type: next.type,
+      size: next.size,
+      rot: next.rot,
+      loadAnim: 0,
+    };
+    state.tumblers.push(createTumbler(chooseNextOreType()));
+  }
+
+  function ejectLaneBOre() {
+    if (state.mode !== 'playing' || state.level !== 2 || !state.laneB.activeOre) return;
+    const ore = state.laneB.activeOre;
+    const angle = normalizeAngle(state.laneB.angle);
+    const startR = S * GEO.drumOuter;
+    const speed = S * 2.15;
+
+    state.projectiles.push({
+      type: ore.type,
+      x: cx + Math.cos(angle) * startR,
+      y: cy + Math.sin(angle) * startR,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      angle,
+      r: startR,
+      prevR: startR,
+      speed,
+      rot: ore.rot,
+      vrot: ore.type === 'slag' ? 7.5 : 4.2,
+      size: ore.size,
+      bounces: 0,
+      trail: [],
+      manual: true,
+    });
+
+    state.laneB.recoil = Math.min(1, state.laneB.recoil + 0.9);
+    state.laneB.flash = 1.0;
+    sound.playEject(ore.type === 'slag');
+
+    const nx = cx + Math.cos(angle) * startR;
+    const ny = cy + Math.sin(angle) * startR;
+    spawnBurst(nx, ny, ORES[ore.type].color, 9, angle, 0.75, 160, 0.34);
+
+    state.laneB.activeOre = null;
+    loadNextOreB();
   }
 
   function ejectActiveOre(manual = true) {
@@ -1290,6 +1349,16 @@
     buildVaultBackdrop();
     buildBumpers();
     seedTumblers();
+    if (state.level === 2) {
+      state.drumAngle = Math.PI; // Lane A starts aimed left
+      state.laneB.angle = 0;     // Lane B starts aimed right
+      state.laneB.vel = 0;
+      state.laneB.recoil = 0;
+      state.laneB.flash = 0;
+      loadNextOreB();
+    } else {
+      state.laneB.activeOre = null;
+    }
     spawnShockwave(cx, cy, S * GEO.drumInner, S * 1.04, state.level === 2 ? '#b9fff0' : '#38e8ff', 3.5, 0.52);
 
     ui.titleOverlay.classList.add('hidden');
@@ -1378,6 +1447,8 @@
     state.flashOverlay = Math.max(0, state.flashOverlay - dt * 1.4);
     state.drumRecoil = Math.max(0, state.drumRecoil - dt * 4.5);
     state.nozzleFlash = Math.max(0, state.nozzleFlash - dt * 5.2);
+    state.laneB.recoil = Math.max(0, state.laneB.recoil - dt * 4.5);
+    state.laneB.flash = Math.max(0, state.laneB.flash - dt * 5.2);
     state.comboPopTimer = Math.max(0, state.comboPopTimer - dt);
     state.bonusFlashTimer = Math.max(0, state.bonusFlashTimer - dt);
 
@@ -1401,38 +1472,73 @@
 
     // Player-controlled Centrifuge Rotation with real angular velocity, torque & friction
     if (state.mode === 'playing') {
-      const keyDir = (state.keys.right ? 1 : 0) - (state.keys.left ? 1 : 0);
-      if (keyDir !== 0) {
-        state.inputMode = 'keyboard';
-        const torque = wantBrake ? 12.5 : 22.0;
-        state.drumAngularVel += keyDir * torque * dt;
-      } else if (state.inputMode === 'mouse') {
-        state.drumTargetAngle = state.pointerAngle;
-        const dDrum = angleDiff(state.drumTargetAngle, state.drumAngle);
-        // Spring-damper PD torque for smooth, weighty mouse tracking
-        const stiffness = wantBrake ? 48 : 82;
-        const damping = wantBrake ? 11 : 12.5;
-        state.drumAngularVel += (dDrum * stiffness - state.drumAngularVel * damping) * dt;
-      }
+      if (state.level === 2) {
+        // Level 2 Dual-Lane independent controls:
+        // Lane A: A / D keys
+        const dirA = (state.keys.d ? 1 : 0) - (state.keys.a ? 1 : 0);
+        if (dirA !== 0) {
+          state.drumAngularVel += dirA * (wantBrake ? 12.5 : 22.0) * dt;
+        }
+        const fricA = dirA !== 0 ? (wantBrake ? 4.2 : 3.2) : (wantBrake ? 7.5 : 4.8);
+        state.drumAngularVel *= Math.exp(-fricA * dt);
+        const maxV = wantBrake ? 4.0 : 8.2;
+        state.drumAngularVel = clamp(state.drumAngularVel, -maxV, maxV);
+        if (Math.abs(state.drumAngularVel) < 0.008 && dirA === 0) state.drumAngularVel = 0;
+        state.drumAngle = normalizeAngle(state.drumAngle + state.drumAngularVel * dt);
 
-      // Bearing & cryogenic fluid friction (stronger while Cryo-Brake is held)
-      const friction = keyDir !== 0
-        ? (wantBrake ? 4.2 : 3.2)
-        : (state.inputMode === 'keyboard' ? (wantBrake ? 7.5 : 4.8) : 0.8);
-      state.drumAngularVel *= Math.exp(-friction * dt);
+        // Lane B: Arrow Left / Right keys OR Mouse aim
+        const dirB = (state.keys.right ? 1 : 0) - (state.keys.left ? 1 : 0);
+        if (dirB !== 0) {
+          state.inputMode = 'keyboard';
+          state.laneB.vel += dirB * (wantBrake ? 12.5 : 22.0) * dt;
+        } else if (state.inputMode === 'mouse') {
+          const dB = angleDiff(state.pointerAngle, state.laneB.angle);
+          state.laneB.vel += (dB * (wantBrake ? 48 : 82) - state.laneB.vel * (wantBrake ? 11 : 12.5)) * dt;
+        }
+        const fricB = dirB !== 0 ? (wantBrake ? 4.2 : 3.2) : (state.inputMode === 'keyboard' ? (wantBrake ? 7.5 : 4.8) : 0.8);
+        state.laneB.vel *= Math.exp(-fricB * dt);
+        state.laneB.vel = clamp(state.laneB.vel, -maxV, maxV);
+        if (Math.abs(state.laneB.vel) < 0.008 && dirB === 0) state.laneB.vel = 0;
+        state.laneB.angle = normalizeAngle(state.laneB.angle + state.laneB.vel * dt);
 
-      const maxVel = wantBrake ? 4.0 : 8.2;
-      state.drumAngularVel = clamp(state.drumAngularVel, -maxVel, maxVel);
-      if (Math.abs(state.drumAngularVel) < 0.008 && keyDir === 0) {
-        state.drumAngularVel = 0;
+        if (state.laneB.activeOre) {
+          state.laneB.activeOre.loadAnim = Math.min(1, state.laneB.activeOre.loadAnim + dt * 6.5);
+          state.laneB.activeOre.rot += dt * (state.laneB.activeOre.type === 'slag' ? 2.5 : 1.1);
+        }
+      } else {
+        // Level 1 Single-Nozzle Centrifuge: A/D, Arrow keys, or Mouse
+        const keyDir = ((state.keys.right || state.keys.d) ? 1 : 0) - ((state.keys.left || state.keys.a) ? 1 : 0);
+        if (keyDir !== 0) {
+          state.inputMode = 'keyboard';
+          const torque = wantBrake ? 12.5 : 22.0;
+          state.drumAngularVel += keyDir * torque * dt;
+        } else if (state.inputMode === 'mouse') {
+          state.drumTargetAngle = state.pointerAngle;
+          const dDrum = angleDiff(state.drumTargetAngle, state.drumAngle);
+          const stiffness = wantBrake ? 48 : 82;
+          const damping = wantBrake ? 11 : 12.5;
+          state.drumAngularVel += (dDrum * stiffness - state.drumAngularVel * damping) * dt;
+        }
+
+        const friction = keyDir !== 0
+          ? (wantBrake ? 4.2 : 3.2)
+          : (state.inputMode === 'keyboard' ? (wantBrake ? 7.5 : 4.8) : 0.8);
+        state.drumAngularVel *= Math.exp(-friction * dt);
+
+        const maxVel = wantBrake ? 4.0 : 8.2;
+        state.drumAngularVel = clamp(state.drumAngularVel, -maxVel, maxVel);
+        if (Math.abs(state.drumAngularVel) < 0.008 && keyDir === 0) {
+          state.drumAngularVel = 0;
+        }
+        state.drumAngle = normalizeAngle(state.drumAngle + state.drumAngularVel * dt);
+        state.drumTargetAngle = state.drumAngle;
       }
-      state.drumAngle = normalizeAngle(state.drumAngle + state.drumAngularVel * dt);
-      state.drumTargetAngle = state.drumAngle;
     } else {
       // Gentle showcase rotation on title / end screen
       state.drumAngularVel = lerp(state.drumAngularVel, 0.42, 1 - Math.exp(-dt * 4));
       state.drumAngle = normalizeAngle(state.drumAngle + state.drumAngularVel * dt);
       state.drumTargetAngle = state.drumAngle;
+      state.laneB.angle = normalizeAngle(state.drumAngle + Math.PI);
     }
 
     // Smooth vortex swirl velocity inside the drum, driven by real drum angular velocity
@@ -1729,10 +1835,14 @@
     // 3. Drifting cryogenic vapor plumes behind the rings
     drawMist();
 
-    // 4. Live sightline ray from active centrifuge nozzle to predicted collector bay
+    // 4. Live sightline ray(s) from active centrifuge nozzle(s) to predicted collector bay
     const prediction = state.activeOre ? predictShot(state.drumAngle, state.activeOre.type) : null;
     if (prediction) {
       drawSightline(state.drumAngle, state.activeOre.type, prediction);
+    }
+    if (state.level === 2 && state.laneB.activeOre) {
+      const predB = predictShot(state.laneB.angle, state.laneB.activeOre.type);
+      if (predB) drawSightline(state.laneB.angle, state.laneB.activeOre.type, predB);
     }
 
     // 5. Outer Collector Ring (deep-yield super-cryo bays)
@@ -2470,6 +2580,31 @@
     ctx.stroke();
 
     ctx.restore();
+
+    // Level 2 independent Lane B extraction nozzle
+    if (state.level === 2) {
+      ctx.save();
+      ctx.rotate(state.laneB.angle);
+      const bDef = state.laneB.activeOre ? ORES[state.laneB.activeOre.type] : ORES.amber;
+      ctx.fillStyle = state.laneB.flash > 0.1 ? '#295b77' : '#1b3a4a';
+      ctx.strokeStyle = state.laneB.flash > 0.25 ? '#ffffff' : '#b9fff0';
+      ctx.lineWidth = state.laneB.flash > 0.2 ? 3.2 : 2.2;
+      ctx.beginPath();
+      ctx.roundRect(rIn - 6, -16, (rOut - rIn) + 18, 32, 9);
+      ctx.fill();
+      ctx.stroke();
+
+      if (state.laneB.activeOre) {
+        const scB = lerp(0.55, 1.12, state.laneB.activeOre.loadAnim);
+        ctx.save();
+        ctx.shadowColor = bDef.color;
+        ctx.shadowBlur = 15;
+        drawOreShape(ctx, nozR + 2, 0, oreSize * 1.05 * scB, state.laneB.activeOre.type, state.laneB.activeOre.rot, false);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
     ctx.restore();
   }
 
@@ -2759,20 +2894,31 @@
       return;
     }
 
-    if (code === 'ArrowLeft' || code === 'KeyA') state.keys.left = true;
-    if (code === 'ArrowRight' || code === 'KeyD') state.keys.right = true;
+    if (code === 'ArrowLeft') state.keys.left = true;
+    if (code === 'ArrowRight') state.keys.right = true;
+    if (code === 'KeyA') state.keys.a = true;
+    if (code === 'KeyD') state.keys.d = true;
     if (code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyS' || code === 'ArrowDown') {
       state.keys.brake = true;
     }
+    if (code === 'KeyQ' && !e.repeat && state.mode === 'playing') {
+      ejectActiveOre(true);
+    }
+    if (code === 'KeyE' && !e.repeat && state.mode === 'playing' && state.level === 2) {
+      ejectLaneBOre();
+    }
     if (code === 'Space' && !e.repeat && state.mode === 'playing') {
       ejectActiveOre(true);
+      if (state.level === 2) ejectLaneBOre();
     }
   });
 
   window.addEventListener('keyup', (e) => {
     const code = e.code;
-    if (code === 'ArrowLeft' || code === 'KeyA') state.keys.left = false;
-    if (code === 'ArrowRight' || code === 'KeyD') state.keys.right = false;
+    if (code === 'ArrowLeft') state.keys.left = false;
+    if (code === 'ArrowRight') state.keys.right = false;
+    if (code === 'KeyA') state.keys.a = false;
+    if (code === 'KeyD') state.keys.d = false;
     if (code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyS' || code === 'ArrowDown') {
       state.keys.brake = false;
     }
