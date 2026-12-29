@@ -10,6 +10,8 @@
   const TAU = Math.PI * 2;
   const ROUND_DURATION = 75.0;
   const STORAGE_KEY = 'cryo_centrifuge_best_v1';
+  const UNLOCK_KEY = 'cryo_centrifuge_lvl2_v1';
+  const LEVEL_GOALS = { 1: 1500, 2: 3500 };
 
   // Ore definitions (color + shape + density physics)
   const ORES = {
@@ -265,6 +267,12 @@
       this.noise(0.08, 1300, 1.8, 0.03, 'bandpass');
     }
 
+    playBounce(bounceCount = 1) {
+      const f = 460 + Math.min(3, bounceCount) * 140;
+      this.tone(f, f * 1.18, 0.09, 'triangle', 0.065);
+      this.noise(0.04, 3400, 2.5, 0.03, 'highpass');
+    }
+
     playTick(urgent = false) {
       this.tone(urgent ? 880 : 660, urgent ? 820 : 620, 0.075, 'sine', urgent ? 0.045 : 0.025);
     }
@@ -288,6 +296,8 @@
     comboVal: document.getElementById('comboVal'),
     comboCard: document.getElementById('comboCard'),
     bestVal: document.getElementById('bestVal'),
+    goalLabel: document.getElementById('goalLabel'),
+    goalVal: document.getElementById('goalVal'),
     timerVal: document.getElementById('timerVal'),
     timerCard: document.getElementById('timerCard'),
     pips: [
@@ -306,6 +316,8 @@
     endScore: document.getElementById('endScore'),
     endEyebrow: document.getElementById('endEyebrow'),
     newBestBadge: document.getElementById('newBestBadge'),
+    levelUnlockBadge: document.getElementById('levelUnlockBadge'),
+    nextLevelBtn: document.getElementById('nextLevelBtn'),
     statSorted: document.getElementById('statSorted'),
     statDeep: document.getElementById('statDeep'),
     statFlushes: document.getElementById('statFlushes'),
@@ -587,6 +599,10 @@
     time: 0,
     timeLeft: ROUND_DURATION,
     lastWholeSec: Math.ceil(ROUND_DURATION),
+    level: 1,
+    level2Unlocked: false,
+    victory: false,
+    bankShots: 0,
     score: 0,
     best: 0,
     combo: 1,
@@ -638,7 +654,8 @@
 
     // World entities
     tumblers: [],     // mixed ores tumbling inside drum
-    projectiles: [],  // ejected ores flying radially outward
+    projectiles: [],  // ejected ores flying radially / rebounding off bumpers
+    bumpers: [],      // angled cryogenic deflector walls
     particles: [],
     shockwaves: [],
     popups: [],
@@ -655,14 +672,69 @@
     newBest: false,
   };
 
-  // Load persisted high score safely
+  // Load persisted high score & Level 2 unlock safely
   try {
     const saved = parseInt(localStorage.getItem(STORAGE_KEY) || '0', 10);
     if (Number.isFinite(saved) && saved > 0) state.best = saved;
+    if (localStorage.getItem(UNLOCK_KEY) === '1') state.level2Unlocked = true;
   } catch {
     // ignore storage restrictions
   }
   ui.bestVal.textContent = state.best.toLocaleString();
+
+  // ============================================================================
+  // Angled Bumper Walls & Segment Reflection Math
+  // ============================================================================
+  function buildBumpers() {
+    state.bumpers = [];
+    const count = state.level === 2 ? 6 : 3;
+    const rCenter = S * 0.732; // positioned in the channel between Inner & Outer collector rings
+    const halfLen = S * (state.level === 2 ? 0.068 : 0.078);
+    const baseTilt = (34 * Math.PI) / 180;
+
+    for (let i = 0; i < count; i++) {
+      const a = (i * TAU) / count + (state.level === 2 ? Math.PI / 6 : Math.PI / 3);
+      const mx = cx + Math.cos(a) * rCenter;
+      const my = cy + Math.sin(a) * rCenter;
+      // Alternating angled deflector tilt so shots ricochet sideways into collector bays
+      const tilt = i % 2 === 0 ? baseTilt : -baseTilt;
+      const segAng = a + Math.PI * 0.5 + tilt;
+      const dx = Math.cos(segAng) * halfLen;
+      const dy = Math.sin(segAng) * halfLen;
+      const nx = -Math.sin(segAng);
+      const ny = Math.cos(segAng);
+      state.bumpers.push({
+        x1: mx - dx,
+        y1: my - dy,
+        x2: mx + dx,
+        y2: my + dy,
+        mx,
+        my,
+        nx,
+        ny,
+        flash: 0,
+      });
+    }
+  }
+
+  function raySegmentIntersect(ox, oy, dx, dy, x1, y1, x2, y2, maxT) {
+    const sx = x2 - x1;
+    const sy = y2 - y1;
+    const denom = dx * sy - dy * sx;
+    if (Math.abs(denom) < 1e-6) return null;
+    const qpx = x1 - ox;
+    const qpy = y1 - oy;
+    const t = (qpx * sy - qpy * sx) / denom;
+    const u = (qpx * dy - qpy * dx) / denom;
+    if (t > 0.002 && t < maxT && u >= 0 && u <= 1) {
+      return { t, x: ox + dx * t, y: oy + dy * t };
+    }
+    return null;
+  }
+
+  function checkBumperCrossing(x0, y0, x1, y1, bumper) {
+    return raySegmentIntersect(x0, y0, x1 - x0, y1 - y0, bumper.x1, bumper.y1, bumper.x2, bumper.y2, 1.0);
+  }
 
   // ============================================================================
   // Ambient Vault Particles (Cryo Mist + Floating Ice Dust)
@@ -798,6 +870,10 @@
 
     state.projectiles.push({
       type: ore.type,
+      x: cx + Math.cos(angle) * startR,
+      y: cy + Math.sin(angle) * startR,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
       angle,
       r: startR,
       prevR: startR,
@@ -805,6 +881,7 @@
       rot: ore.rot,
       vrot: ore.type === 'slag' ? 7.5 : 4.2,
       size: ore.size,
+      bounces: 0,
       trail: [],
       manual,
     });
@@ -1032,9 +1109,12 @@
       ring.flash[hit.bayIndex] = 1.0;
       ring.pulse[hit.bayIndex] = isOuter ? 1.0 : 0.72;
 
+      const bankBonus = proj.bounces > 0 ? proj.bounces * 150 : 0;
+      if (bankBonus > 0) state.bankShots += 1;
+
       if (isOuter) {
         state.deepLocks += 1;
-        const pts = 250 * state.combo;
+        const pts = 250 * state.combo + bankBonus;
         state.score += pts;
         addTimeBonus(1.5);
         state.shake = Math.max(state.shake, 5.5);
@@ -1043,15 +1123,15 @@
         spawnBurst(px, py, def.color, 22, proj.angle + Math.PI, 1.5, 230, 0.56);
         spawnBurst(px, py, def.core, 8, proj.angle + Math.PI, 1.2, 160, 0.4);
         spawnShockwave(px, py, 8, S * 0.24, def.color, 3.5, 0.42);
-        spawnPopup(px, py, `DEEP +${pts}`, def.core, '+1.5s', 1.15);
+        spawnPopup(px, py, bankBonus > 0 ? `BANK +${pts}` : `DEEP +${pts}`, def.core, '+1.5s', 1.15);
         sound.playDeepCatch(state.combo);
       } else {
-        const pts = 100 * state.combo;
+        const pts = 100 * state.combo + bankBonus;
         state.score += pts;
         state.shake = Math.max(state.shake, 2.5);
         spawnBurst(px, py, def.color, 13, proj.angle + Math.PI, 1.2, 175, 0.42);
         spawnShockwave(px, py, 6, S * 0.14, def.color, 2.4, 0.3);
-        spawnPopup(px, py, `+${pts}`, def.color, '', 0.98);
+        spawnPopup(px, py, bankBonus > 0 ? `BANK +${pts}` : `+${pts}`, def.color, '', 0.98);
         sound.playInnerCatch(state.combo);
       }
 
@@ -1106,6 +1186,8 @@
     ui.comboCard.classList.toggle('hot', state.combo >= 3);
     ui.comboCard.classList.toggle('pop', state.comboPopTimer > 0);
     ui.bestVal.textContent = Math.max(state.best, state.score).toLocaleString();
+    ui.goalLabel.textContent = `LVL ${state.level} GOAL`;
+    ui.goalVal.textContent = LEVEL_GOALS[state.level].toLocaleString();
 
     const t = Math.max(0, state.timeLeft);
     ui.timerVal.textContent = t.toFixed(1);
@@ -1117,8 +1199,11 @@
     }
   }
 
-  function startGame() {
+  function startGame(targetLevel = state.level) {
     sound.playStart();
+    state.level = targetLevel === 2 && state.level2Unlocked ? 2 : 1;
+    state.victory = false;
+    state.bankShots = 0;
     state.mode = 'playing';
     state.timeLeft = ROUND_DURATION;
     state.lastWholeSec = Math.ceil(ROUND_DURATION);
@@ -1145,23 +1230,36 @@
     state.drumAngularVel = 0;
     state.shake = 0;
     state.flashOverlay = 0.22;
-    state.flashColor = '56, 232, 255';
+    state.flashColor = state.level === 2 ? '185, 255, 240' : '56, 232, 255';
     state.innerRing.flash = [0.6, 0.6, 0.6];
     state.outerRing.flash = [0.4, 0.4, 0.4];
 
+    buildBumpers();
     seedTumblers();
-    spawnShockwave(cx, cy, S * GEO.drumInner, S * 1.04, '#38e8ff', 3.5, 0.52);
+    spawnShockwave(cx, cy, S * GEO.drumInner, S * 1.04, state.level === 2 ? '#b9fff0' : '#38e8ff', 3.5, 0.52);
 
     ui.titleOverlay.classList.add('hidden');
     ui.endOverlay.classList.add('hidden');
     updateHud();
   }
 
-  function endGame() {
+  function endGame(isVictory = false) {
     state.mode = 'ended';
+    state.victory = isVictory || state.score >= LEVEL_GOALS[state.level];
     state.braking = false;
-    state.timeLeft = 0;
+    if (!isVictory) state.timeLeft = 0;
     sound.playEnd();
+
+    let unlockedNow = false;
+    if (state.victory && state.level === 1 && !state.level2Unlocked) {
+      state.level2Unlocked = true;
+      unlockedNow = true;
+      try {
+        localStorage.setItem(UNLOCK_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
+    }
 
     if (state.score > state.best) {
       state.best = state.score;
@@ -1175,8 +1273,12 @@
 
     const acc = state.attempts > 0 ? Math.round((state.sorted / state.attempts) * 100) : 100;
     ui.endScore.textContent = state.score.toLocaleString();
-    ui.endEyebrow.textContent = state.newBest ? 'EXTRACTION RECORD' : 'CYCLE COMPLETE';
+    ui.endEyebrow.textContent = state.victory
+      ? `LEVEL ${state.level} VICTORY`
+      : (state.newBest ? 'EXTRACTION RECORD' : 'CYCLE COMPLETE');
     ui.newBestBadge.classList.toggle('hidden', !state.newBest);
+    ui.levelUnlockBadge.classList.toggle('hidden', !unlockedNow);
+    ui.nextLevelBtn.classList.toggle('hidden', !(state.level2Unlocked && state.level === 1));
     ui.statSorted.textContent = state.sorted;
     ui.statDeep.textContent = state.deepLocks;
     ui.statFlushes.textContent = state.flushes;
@@ -1284,13 +1386,18 @@
     state.drumSpeed = lerp(state.drumSpeed, swirlTarget, 1 - Math.exp(-dt * 6));
 
     // Gentle opposing orbital drift on the two outer collector rings
+    const lvlBoost = state.level === 2 ? 1.32 : 1.0;
     const brakeScale = wantBrake ? 0.22 : 1.0;
     const innerTargetSpeed = state.mode === 'playing'
-      ? (0.14 + progress * 0.22 + (state.combo - 1) * 0.014) * brakeScale
+      ? (0.14 + progress * 0.22 + (state.combo - 1) * 0.014) * lvlBoost * brakeScale
       : 0.16;
     const outerTargetSpeed = state.mode === 'playing'
-      ? -(0.2 + progress * 0.26 + (state.combo - 1) * 0.016) * brakeScale
+      ? -(0.2 + progress * 0.26 + (state.combo - 1) * 0.016) * lvlBoost * brakeScale
       : -0.18;
+
+    for (let i = 0; i < state.bumpers.length; i++) {
+      state.bumpers[i].flash *= Math.pow(0.04, dt);
+    }
 
     state.innerRing.speed = lerp(state.innerRing.speed, innerTargetSpeed, 1 - Math.exp(-dt * 4));
     state.innerRing.angle = normalizeAngle(state.innerRing.angle + state.innerRing.speed * dt);
@@ -1477,18 +1584,50 @@
 
     for (let i = state.projectiles.length - 1; i >= 0; i--) {
       const p = state.projectiles[i];
+      const prevX = p.x;
+      const prevY = p.y;
       p.prevR = p.r;
-      p.r += p.speed * dt;
+
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
       p.rot += p.vrot * dt;
 
-      // Record glowing radial trail
-      p.trail.push({
-        x: cx + Math.cos(p.angle) * p.r,
-        y: cy + Math.sin(p.angle) * p.r,
-      });
+      // Check angled bumper wall collisions for indirect rebounds
+      if (p.bounces < 3) {
+        let hitBumper = null;
+        let bestHit = null;
+        for (let b = 0; b < state.bumpers.length; b++) {
+          const hit = checkBumperCrossing(prevX, prevY, p.x, p.y, state.bumpers[b]);
+          if (hit && (!bestHit || hit.t < bestHit.t)) {
+            bestHit = hit;
+            hitBumper = state.bumpers[b];
+          }
+        }
+        if (hitBumper && bestHit) {
+          const dot = p.vx * hitBumper.nx + p.vy * hitBumper.ny;
+          p.vx -= 2 * dot * hitBumper.nx;
+          p.vy -= 2 * dot * hitBumper.ny;
+          const nx = dot < 0 ? hitBumper.nx : -hitBumper.nx;
+          const ny = dot < 0 ? hitBumper.ny : -hitBumper.ny;
+          p.x = bestHit.x + nx * 2.5;
+          p.y = bestHit.y + ny * 2.5;
+          p.bounces += 1;
+          hitBumper.flash = 1.0;
+          state.shake = Math.max(state.shake, 3.0);
+          spawnBurst(bestHit.x, bestHit.y, '#b9fff0', 10, Math.atan2(ny, nx), 0.9, 175, 0.34);
+          spawnShockwave(bestHit.x, bestHit.y, 4, 24, '#38e8ff', 2.2, 0.24);
+          sound.playBounce(p.bounces);
+        }
+      }
+
+      p.r = Math.hypot(p.x - cx, p.y - cy);
+      p.angle = normalizeAngle(Math.atan2(p.y - cy, p.x - cx));
+
+      // Record glowing motion trail
+      p.trail.push({ x: p.x, y: p.y });
       if (p.trail.length > 9) p.trail.shift();
 
-      // Check Inner Collector Ring crossing (continuous radial test -> zero tunneling)
+      // Check Inner Collector Ring crossing (outward only)
       if (p.prevR < innerMidR && p.r >= innerMidR) {
         const hit = checkRingHit(state.innerRing, p.angle, GEO.innerBaySpan);
         if (hit.hit) {
@@ -1498,7 +1637,7 @@
         }
       }
 
-      // Check Outer Collector Ring crossing
+      // Check Outer Collector Ring crossing (outward only)
       if (p.prevR < outerMidR && p.r >= outerMidR) {
         const hit = checkRingHit(state.outerRing, p.angle, GEO.outerBaySpan);
         if (hit.hit) {
@@ -1547,6 +1686,9 @@
 
     // 6. Inner Collector Ring (player-controlled sorting bays)
     drawCollectorRing(state.innerRing, S * GEO.innerIn, S * GEO.innerOut, GEO.innerBaySpan, false, prediction);
+
+    // 6b. Angled Cryo-Bumper Deflector Walls
+    drawBumpers();
 
     // 7. Central Centrifuge (drum, mixed tumbling ores, stator fins, nozzle, coolant arc)
     drawCentrifuge();
@@ -1643,21 +1785,81 @@
     }
   }
 
+  function drawBumpers() {
+    for (let i = 0; i < state.bumpers.length; i++) {
+      const b = state.bumpers[i];
+      ctx.save();
+      ctx.lineCap = 'round';
+
+      if (b.flash > 0.04) {
+        ctx.strokeStyle = `rgba(185, 255, 240, ${(b.flash * 0.72).toFixed(3)})`;
+        ctx.lineWidth = 14 + b.flash * 6;
+        ctx.beginPath();
+        ctx.moveTo(b.x1, b.y1);
+        ctx.lineTo(b.x2, b.y2);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = '#153447';
+      ctx.lineWidth = 9;
+      ctx.beginPath();
+      ctx.moveTo(b.x1, b.y1);
+      ctx.lineTo(b.x2, b.y2);
+      ctx.stroke();
+
+      ctx.strokeStyle = b.flash > 0.15 ? '#ffffff' : (state.level === 2 ? '#b9fff0' : '#38e8ff');
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(b.x1, b.y1);
+      ctx.lineTo(b.x2, b.y2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#d6fbff';
+      ctx.beginPath();
+      ctx.arc(b.x1, b.y1, 2.2, 0, TAU);
+      ctx.arc(b.x2, b.y2, 2.2, 0, TAU);
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
   function drawSightline(angle, oreType, prediction) {
     const startR = S * GEO.drumOuter + 6;
     const endR = prediction.r;
-    const def = ORES[oreType];
+    const ox = cx + Math.cos(angle) * startR;
+    const oy = cy + Math.sin(angle) * startR;
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    const maxLen = Math.max(0, endR - startR);
 
+    let hitBumper = null;
+    let bestHit = null;
+    if (prediction.targetRing !== 'inner') {
+      for (let b = 0; b < state.bumpers.length; b++) {
+        const h = raySegmentIntersect(ox, oy, dx, dy, state.bumpers[b].x1, state.bumpers[b].y1, state.bumpers[b].x2, state.bumpers[b].y2, maxLen);
+        if (h && (!bestHit || h.t < bestHit.t)) {
+          bestHit = h;
+          hitBumper = state.bumpers[b];
+        }
+      }
+    }
+
+    const def = ORES[oreType];
     const isGoodDeep = prediction.status === 'deep-match' || prediction.status === 'deep-wild';
     const isGoodInner = prediction.status === 'match' || prediction.status === 'wild';
     const isVent = prediction.status === 'vent';
     const isBad = prediction.status === 'slag-hit' || prediction.status === 'wrong';
 
     let stroke = def.color;
-    let alpha = 0.32;
+    let alpha = 0.34;
     let lw = 2;
 
-    if (isGoodDeep) {
+    if (hitBumper && bestHit) {
+      stroke = '#b9fff0';
+      alpha = 0.65;
+      lw = 2.4;
+    } else if (isGoodDeep) {
       stroke = '#b9fff0';
       alpha = 0.72;
       lw = 3;
@@ -1679,17 +1881,45 @@
     ctx.strokeStyle = stroke;
     ctx.globalAlpha = alpha;
     ctx.lineWidth = lw;
-    ctx.setLineDash(isGoodDeep || isGoodInner ? [10, 7] : [6, 9]);
+    ctx.setLineDash(isGoodDeep || isGoodInner || hitBumper ? [10, 7] : [6, 9]);
     ctx.lineDashOffset = -state.time * 75;
+
+    if (hitBumper && bestHit) {
+      const dot = dx * hitBumper.nx + dy * hitBumper.ny;
+      const rdx = dx - 2 * dot * hitBumper.nx;
+      const rdy = dy - 2 * dot * hitBumper.ny;
+      const reflLen = S * 0.24;
+
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(bestHit.x, bestHit.y);
+      ctx.lineTo(bestHit.x + rdx * reflLen, bestHit.y + rdy * reflLen);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = '#b9fff0';
+      ctx.beginPath();
+      ctx.arc(bestHit.x, bestHit.y, 4.2, 0, TAU);
+      ctx.fill();
+      if (state.mode === 'playing') {
+        ctx.font = '800 9.5px "Segoe UI", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('BANK', bestHit.x, bestHit.y - 12);
+      }
+      ctx.restore();
+      return;
+    }
+
     ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(angle) * startR, cy + Math.sin(angle) * startR);
-    ctx.lineTo(cx + Math.cos(angle) * endR, cy + Math.sin(angle) * endR);
+    ctx.moveTo(ox, oy);
+    ctx.lineTo(cx + dx * endR, cy + dy * endR);
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Small crisp target diamond at impact point
-    const tx = cx + Math.cos(angle) * endR;
-    const ty = cy + Math.sin(angle) * endR;
+    const tx = cx + dx * endR;
+    const ty = cy + dy * endR;
     ctx.translate(tx, ty);
     ctx.rotate(angle);
     ctx.globalAlpha = Math.min(1, alpha + 0.25);
@@ -1704,7 +1934,6 @@
       ctx.closePath();
       ctx.fill();
 
-      // Tiny pill callout at the wall when venting slag or deep-locking
       if (state.mode === 'playing' && (isGoodDeep || isVent)) {
         ctx.rotate(-angle);
         ctx.font = '800 9.5px "Segoe UI", sans-serif';
@@ -2290,8 +2519,8 @@
     for (let i = 0; i < state.projectiles.length; i++) {
       const p = state.projectiles[i];
       const def = ORES[p.type];
-      const x = cx + Math.cos(p.angle) * p.r;
-      const y = cy + Math.sin(p.angle) * p.r;
+      const x = p.x;
+      const y = p.y;
 
       // Glowing radial streak trail
       if (p.trail.length > 1) {
@@ -2496,19 +2725,24 @@
   });
 
   ui.restartBtn.addEventListener('click', () => {
-    startGame();
+    startGame(state.level);
   });
 
   ui.startBtn.addEventListener('click', () => {
-    startGame();
+    startGame(1);
   });
 
   ui.playAgainBtn.addEventListener('click', () => {
-    startGame();
+    startGame(state.level);
+  });
+
+  ui.nextLevelBtn.addEventListener('click', () => {
+    startGame(2);
   });
 
   window.addEventListener('resize', () => {
     computeLayout();
+    buildBumpers();
   });
 
   // ============================================================================
@@ -2526,6 +2760,7 @@
 
   // Initialize & Launch
   computeLayout();
+  buildBumpers();
   initAtmosphere();
   seedTumblers();
   updateHud();
