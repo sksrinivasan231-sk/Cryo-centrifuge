@@ -593,28 +593,30 @@
     attempts: 0,
     flushPips: [false, false, false], // cobalt, amber, rose
 
-    // Centrifuge drum state
-    drumAngle: 0,
-    drumSpeed: 1.05, // rad/s base
+    // Centrifuge drum state (player-rotated via A/D, Arrow keys, or Mouse)
+    drumAngle: -Math.PI / 2,
+    drumTargetAngle: -Math.PI / 2,
+    drumAngularVel: 0, // actual instantaneous rad/s (drives tumbling ore physics!)
+    drumSpeed: 0,      // smooth swirl magnitude for idle/physics
     drumRecoil: 0,
+    nozzleFlash: 0,
     coolant: 1.0, // 0..1 cryo-brake reserve
     braking: false,
     ejectTimer: 0,
-    ejectInterval: 2.65,
+    ejectInterval: 3.6,
     activeOre: null, // currently queued ore inside extraction lock
 
-    // Outer collector rings
+    // Outer collector rings (gentle opposing orbital glide)
     innerRing: {
       angle: -Math.PI / 2,
-      targetAngle: -Math.PI / 2,
-      vel: 0,
+      speed: 0.16,
       bays: ['cobalt', 'amber', 'rose'],
       flash: [0, 0, 0],     // +positive ice flash, -negative error flash
       pulse: [0, 0, 0],     // spring scale punch
     },
     outerRing: {
       angle: -Math.PI / 2 + Math.PI / 3,
-      speed: -0.26,
+      speed: -0.22,
       bays: ['cobalt', 'amber', 'rose'],
       flash: [0, 0, 0],
       pulse: [0, 0, 0],
@@ -802,7 +804,8 @@
       manual,
     });
 
-    state.drumRecoil = Math.min(1, state.drumRecoil + 0.85);
+    state.drumRecoil = Math.min(1, state.drumRecoil + 0.9);
+    state.nozzleFlash = 1.0;
     sound.playEject(ore.type === 'slag');
 
     // Nozzle cryo-puff burst
@@ -1132,6 +1135,9 @@
     state.shockwaves = [];
     state.popups = [];
     state.drumRecoil = 0;
+    state.nozzleFlash = 0;
+    state.drumTargetAngle = state.drumAngle;
+    state.drumAngularVel = 0;
     state.shake = 0;
     state.flashOverlay = 0.22;
     state.flashColor = '56, 232, 255';
@@ -1210,6 +1216,7 @@
     state.shake = Math.max(0, state.shake - dt * 28);
     state.flashOverlay = Math.max(0, state.flashOverlay - dt * 1.4);
     state.drumRecoil = Math.max(0, state.drumRecoil - dt * 4.5);
+    state.nozzleFlash = Math.max(0, state.nozzleFlash - dt * 5.2);
     state.comboPopTimer = Math.max(0, state.comboPopTimer - dt);
     state.bonusFlashTimer = Math.max(0, state.bonusFlashTimer - dt);
 
@@ -1220,7 +1227,7 @@
       state.outerRing.pulse[i] *= Math.pow(0.02, dt);
     }
 
-    // Drum speed & Cryo-Brake
+    // Cryo-Brake (slows the outer collector rings for precision alignment)
     const progress = clamp(1 - state.timeLeft / ROUND_DURATION, 0, 1);
     const wantBrake = state.mode === 'playing' && state.keys.brake && state.coolant > 0.04;
     state.braking = wantBrake;
@@ -1231,45 +1238,53 @@
       state.coolant = Math.min(1, state.coolant + dt * 0.28);
     }
 
-    const baseDrumSpeed = state.mode === 'playing'
-      ? 0.92 + progress * 0.62 + (state.combo - 1) * 0.045
-      : 0.42;
-    const targetDrumSpeed = wantBrake ? baseDrumSpeed * 0.24 : baseDrumSpeed;
-    state.drumSpeed = lerp(state.drumSpeed, targetDrumSpeed, 1 - Math.exp(-dt * 9));
-    state.drumAngle = normalizeAngle(state.drumAngle + state.drumSpeed * dt);
-
-    // Outer ring smooth counter-rotation
-    const outerTargetSpeed = state.mode === 'playing'
-      ? -(0.24 + progress * 0.22 + (state.combo - 1) * 0.015) * (wantBrake ? 0.35 : 1)
-      : -0.16;
-    state.outerRing.speed = lerp(state.outerRing.speed, outerTargetSpeed, 1 - Math.exp(-dt * 4));
-    state.outerRing.angle = normalizeAngle(state.outerRing.angle + state.outerRing.speed * dt);
-
-    // Inner ring player control
+    // Player-controlled Centrifuge Rotation (A/D, Arrow keys, or Mouse angle)
+    const prevDrumAngle = state.drumAngle;
     if (state.mode === 'playing') {
       const keyDir = (state.keys.right ? 1 : 0) - (state.keys.left ? 1 : 0);
       if (keyDir !== 0) {
         state.inputMode = 'keyboard';
-        state.innerRing.targetAngle = normalizeAngle(state.innerRing.targetAngle + keyDir * 3.1 * dt);
+        const turnSpeed = wantBrake ? 2.15 : 3.45;
+        state.drumTargetAngle = normalizeAngle(state.drumTargetAngle + keyDir * turnSpeed * dt);
       } else if (state.inputMode === 'mouse') {
-        state.innerRing.targetAngle = state.pointerAngle;
+        state.drumTargetAngle = state.pointerAngle;
       }
-      const dAng = angleDiff(state.innerRing.targetAngle, state.innerRing.angle);
-      state.innerRing.angle = normalizeAngle(state.innerRing.angle + dAng * (1 - Math.exp(-dt * 18)));
+      const dDrum = angleDiff(state.drumTargetAngle, state.drumAngle);
+      state.drumAngle = normalizeAngle(state.drumAngle + dDrum * (1 - Math.exp(-dt * 19)));
     } else {
       // Gentle showcase rotation on title / end screen
-      state.innerRing.angle = normalizeAngle(state.innerRing.angle + dt * 0.22);
-      state.innerRing.targetAngle = state.innerRing.angle;
+      state.drumAngle = normalizeAngle(state.drumAngle + dt * 0.42);
+      state.drumTargetAngle = state.drumAngle;
     }
 
-    // Active ore load animation & auto-eject tension timer
+    const rawVel = dt > 0.0001 ? clamp(angleDiff(state.drumAngle, prevDrumAngle) / dt, -8, 8) : 0;
+    state.drumAngularVel = lerp(state.drumAngularVel, rawVel, 1 - Math.exp(-dt * 12));
+    // Maintain a lively baseline vortex swirl inside the drum, boosted by player rotation
+    const swirlTarget = state.drumAngularVel + (Math.abs(state.drumAngularVel) < 0.25 ? 0.55 : 0);
+    state.drumSpeed = lerp(state.drumSpeed, swirlTarget, 1 - Math.exp(-dt * 5));
+
+    // Gentle opposing orbital drift on the two outer collector rings
+    const brakeScale = wantBrake ? 0.22 : 1.0;
+    const innerTargetSpeed = state.mode === 'playing'
+      ? (0.14 + progress * 0.22 + (state.combo - 1) * 0.014) * brakeScale
+      : 0.16;
+    const outerTargetSpeed = state.mode === 'playing'
+      ? -(0.2 + progress * 0.26 + (state.combo - 1) * 0.016) * brakeScale
+      : -0.18;
+
+    state.innerRing.speed = lerp(state.innerRing.speed, innerTargetSpeed, 1 - Math.exp(-dt * 4));
+    state.innerRing.angle = normalizeAngle(state.innerRing.angle + state.innerRing.speed * dt);
+    state.outerRing.speed = lerp(state.outerRing.speed, outerTargetSpeed, 1 - Math.exp(-dt * 4));
+    state.outerRing.angle = normalizeAngle(state.outerRing.angle + state.outerRing.speed * dt);
+
+    // Active ore load animation & pressure auto-eject tension timer
     if (state.activeOre) {
       state.activeOre.loadAnim = Math.min(1, state.activeOre.loadAnim + dt * 6.5);
       state.activeOre.rot += dt * (state.activeOre.type === 'slag' ? 2.5 : 1.1);
 
       if (state.mode === 'playing') {
-        state.ejectInterval = clamp(2.85 - progress * 1.1, 1.65, 2.85);
-        state.ejectTimer += dt * (wantBrake ? 0.45 : 1);
+        state.ejectInterval = clamp(3.6 - progress * 1.4, 2.15, 3.6);
+        state.ejectTimer += dt * (wantBrake ? 0.4 : 1);
         if (state.ejectTimer >= state.ejectInterval) {
           ejectActiveOre(false);
         }
@@ -1351,11 +1366,12 @@
       const tx = -ny;
       const ty = nx;
 
-      // Centrifugal outward push + swirling tangential drag
-      const accelOut = omega * omega * dist * 1.45 + S * 0.14;
-      const swirlTarget = dist * omega * 1.08 + S * 0.11;
+      // Centrifugal outward push + swirling tangential drag responding to player spin
+      const absOmega = Math.abs(omega);
+      const accelOut = absOmega * absOmega * dist * 0.72 + S * 0.22;
+      const swirlTarget = dist * omega * 0.92;
       const currSwirl = o.vx * tx + o.vy * ty;
-      const tangentialForce = (swirlTarget - currSwirl) * 4.2;
+      const tangentialForce = (swirlTarget - currSwirl) * 4.5;
 
       o.vx += (nx * accelOut + tx * tangentialForce) * dt;
       o.vy += (ny * accelOut + ty * tangentialForce) * dt;
@@ -1827,23 +1843,6 @@
 
       ctx.restore();
     }
-
-    // Subtle rotation handle arrow on Inner Ring so player immediately sees which ring they steer
-    if (!isOuter && state.mode === 'playing') {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(185, 240, 255, 0.28)';
-      ctx.lineWidth = 1.5;
-      for (let i = 0; i < 3; i++) {
-        const gapA = ring.angle + (i * TAU) / 3 + TAU / 6;
-        const gx = cx + Math.cos(gapA) * rMid;
-        const gy = cy + Math.sin(gapA) * rMid;
-        ctx.beginPath();
-        ctx.arc(gx, gy, 2.2, 0, TAU);
-        ctx.fillStyle = 'rgba(185, 240, 255, 0.35)';
-        ctx.fill();
-      }
-      ctx.restore();
-    }
   }
 
   function drawCentrifuge() {
@@ -2013,13 +2012,41 @@
     const activeDef = state.activeOre ? ORES[state.activeOre.type] : ORES.cobalt;
 
     // Nozzle cradle housing
-    ctx.fillStyle = '#143347';
-    ctx.strokeStyle = activeDef.color;
-    ctx.lineWidth = 2.2;
+    ctx.fillStyle = state.nozzleFlash > 0.1 ? '#295b77' : '#143347';
+    ctx.strokeStyle = state.nozzleFlash > 0.25 ? '#ffffff' : activeDef.color;
+    ctx.lineWidth = state.nozzleFlash > 0.2 ? 3.2 : 2.2;
     ctx.beginPath();
     ctx.roundRect(rIn - 6, -18, (rOut - rIn) + 18, 36, 9);
     ctx.fill();
     ctx.stroke();
+
+    // Activation muzzle pulse flash (Spacebar / Click)
+    if (state.nozzleFlash > 0.04) {
+      ctx.save();
+      ctx.globalAlpha = state.nozzleFlash * 0.85;
+      ctx.strokeStyle = activeDef.core;
+      ctx.lineWidth = 3 * state.nozzleFlash;
+      ctx.beginPath();
+      ctx.arc(rOut + 8, 0, 8 + (1 - state.nozzleFlash) * 24, -0.9, 0.9);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Subtle directional thrust arcs on nozzle edges when rotating with A/D or arrows
+    if (state.mode === 'playing') {
+      const turnDir = state.drumAngularVel;
+      if (Math.abs(turnDir) > 0.35) {
+        const sgn = Math.sign(turnDir);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(185, 255, 240, 0.72)';
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(0, 0, rOut + 11, sgn > 0 ? 0.24 : -0.56, sgn > 0 ? 0.56 : -0.24);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
 
     // Auto-eject progress gauge arc around the rim
     if (state.mode === 'playing' && state.activeOre) {
@@ -2320,7 +2347,7 @@
 
   window.addEventListener('keydown', (e) => {
     const code = e.code;
-    if (code === 'Space' || code === 'ArrowLeft' || code === 'ArrowRight') {
+    if (code === 'Space' || code === 'ArrowLeft' || code === 'ArrowRight' || code === 'ArrowUp' || code === 'ArrowDown') {
       e.preventDefault();
     }
     sound.unlock();
