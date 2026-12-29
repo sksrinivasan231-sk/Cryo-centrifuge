@@ -1,0 +1,2412 @@
+/* ============================================================================
+   CRYO CENTRIFUGE — Single-Screen HTML5 Canvas Arcade Game
+   Sub-zero orbital ore separator with tumbling mixed ores, dual outer
+   collector rings, procedural cryogenic vault, and Web Audio foley.
+   ============================================================================ */
+
+(() => {
+  'use strict';
+
+  const TAU = Math.PI * 2;
+  const ROUND_DURATION = 75.0;
+  const STORAGE_KEY = 'cryo_centrifuge_best_v1';
+
+  // Ore definitions (color + shape + scoring identity)
+  const ORES = {
+    cobalt: {
+      id: 'cobalt',
+      index: 0,
+      label: 'COBALT',
+      color: '#38e8ff',
+      core: '#d8fbff',
+      dark: '#0a5e78',
+      glow: 'rgba(56, 232, 255, 0.55)',
+      sides: 6,
+      shape: 'hex',
+    },
+    amber: {
+      id: 'amber',
+      index: 1,
+      label: 'AMBER',
+      color: '#ffb53d',
+      core: '#fff1c7',
+      dark: '#7c4808',
+      glow: 'rgba(255, 181, 61, 0.55)',
+      sides: 4,
+      shape: 'diamond',
+    },
+    rose: {
+      id: 'rose',
+      index: 2,
+      label: 'ROSE',
+      color: '#ff519c',
+      core: '#ffd8ea',
+      dark: '#731643',
+      glow: 'rgba(255, 81, 156, 0.55)',
+      sides: 3,
+      shape: 'tri',
+    },
+    prism: {
+      id: 'prism',
+      index: 3,
+      label: 'PRISM',
+      color: '#b9fff0',
+      core: '#ffffff',
+      dark: '#2a7e72',
+      glow: 'rgba(185, 255, 240, 0.72)',
+      sides: 4,
+      shape: 'star',
+    },
+    slag: {
+      id: 'slag',
+      index: 4,
+      label: 'SLAG',
+      color: '#ff4c3b',
+      core: '#352930',
+      dark: '#181116',
+      glow: 'rgba(255, 76, 59, 0.52)',
+      sides: 7,
+      shape: 'slag',
+    },
+  };
+
+  const CORE_TYPES = ['cobalt', 'amber', 'rose'];
+
+  // Normalized geometry relative to S = min(w, h) * 0.44
+  const GEO = {
+    drumInner: 0.34,
+    drumOuter: 0.425,
+    innerIn: 0.56,
+    innerOut: 0.685,
+    outerIn: 0.78,
+    outerOut: 0.915,
+    wall: 1.0,
+    innerBaySpan: (74 * Math.PI) / 180, // 74 deg each -> 46 deg gaps
+    outerBaySpan: (84 * Math.PI) / 180, // 84 deg each -> 36 deg gaps
+  };
+
+  // ============================================================================
+  // Utility Math
+  // ============================================================================
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function normalizeAngle(a) {
+    let r = a % TAU;
+    return r < 0 ? r + TAU : r;
+  }
+
+  function angleDiff(target, current) {
+    let d = (target - current + Math.PI) % TAU;
+    if (d < 0) d += TAU;
+    return d - Math.PI;
+  }
+
+  function rand(lo, hi) {
+    return lo + Math.random() * (hi - lo);
+  }
+
+  function pickCoreType() {
+    return CORE_TYPES[(Math.random() * 3) | 0];
+  }
+
+  // ============================================================================
+  // Procedural Web Audio Synthesizer
+  // ============================================================================
+  class SoundEngine {
+    constructor() {
+      this.ctx = null;
+      this.muted = false;
+      this.noiseBuffer = null;
+    }
+
+    unlock() {
+      if (this.ctx) {
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+        return;
+      }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      try {
+        this.ctx = new AC();
+        const len = Math.floor(this.ctx.sampleRate * 0.6);
+        this.noiseBuffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const data = this.noiseBuffer.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+      } catch {
+        this.ctx = null;
+      }
+    }
+
+    setMuted(m) {
+      this.muted = m;
+    }
+
+    ready() {
+      return !this.muted && this.ctx && this.ctx.state === 'running';
+    }
+
+    tone(freq, endFreq, dur, type = 'sine', gain = 0.08, delay = 0) {
+      if (!this.ready()) return;
+      const t = this.ctx.currentTime + delay;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t);
+      if (endFreq && endFreq !== freq) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), t + dur);
+      }
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(gain, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+    }
+
+    noise(dur, filterFreq, q, gain = 0.06, type = 'bandpass', delay = 0) {
+      if (!this.ready() || !this.noiseBuffer) return;
+      const t = this.ctx.currentTime + delay;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filt = this.ctx.createBiquadFilter();
+      filt.type = type;
+      filt.frequency.setValueAtTime(filterFreq, t);
+      filt.Q.setValueAtTime(q, t);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(gain, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      src.connect(filt);
+      filt.connect(g);
+      g.connect(this.ctx.destination);
+      src.start(t);
+      src.stop(t + dur + 0.02);
+    }
+
+    playStart() {
+      this.unlock();
+      this.tone(220, 440, 0.22, 'triangle', 0.08, 0);
+      this.tone(330, 660, 0.26, 'sine', 0.06, 0.06);
+      this.noise(0.28, 1900, 1.4, 0.045, 'bandpass', 0.02);
+    }
+
+    playEject(isSlag = false) {
+      if (isSlag) {
+        this.tone(185, 88, 0.14, 'sawtooth', 0.055);
+        this.noise(0.11, 900, 2.0, 0.05, 'bandpass');
+      } else {
+        this.tone(320, 130, 0.11, 'triangle', 0.07);
+        this.noise(0.09, 2400, 2.2, 0.045, 'bandpass');
+      }
+    }
+
+    playInnerCatch(combo) {
+      const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
+      const f = scale[Math.min(scale.length - 1, Math.max(0, combo - 1))];
+      this.tone(f, f * 1.01, 0.24, 'sine', 0.09);
+      this.tone(f * 2, f * 2.02, 0.14, 'triangle', 0.03);
+    }
+
+    playDeepCatch(combo) {
+      const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
+      const f = scale[Math.min(scale.length - 1, Math.max(0, combo - 1))];
+      this.tone(f * 0.5, f * 0.5, 0.38, 'triangle', 0.08);
+      this.tone(f, f * 1.005, 0.34, 'sine', 0.1, 0.015);
+      this.tone(f * 1.5, f * 1.5, 0.28, 'sine', 0.055, 0.04);
+      this.noise(0.18, 3600, 1.2, 0.03, 'highpass', 0.01);
+    }
+
+    playPrism(isDeep) {
+      const notes = isDeep ? [659.25, 880, 1174.66, 1567.98] : [587.33, 783.99, 1046.5];
+      notes.forEach((n, i) => {
+        this.tone(n, n * 1.01, 0.32, 'sine', 0.065, i * 0.045);
+      });
+    }
+
+    playFlush() {
+      const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+      notes.forEach((n, i) => {
+        this.tone(n, n, 0.42, 'triangle', 0.06, i * 0.055);
+      });
+      this.noise(0.45, 2200, 0.9, 0.065, 'bandpass', 0.05);
+    }
+
+    playVent() {
+      this.tone(920, 420, 0.14, 'triangle', 0.045);
+      this.noise(0.16, 4200, 1.5, 0.055, 'highpass');
+    }
+
+    playError(isSlagHit = false) {
+      this.tone(isSlagHit ? 128 : 165, 72, 0.22, 'sawtooth', 0.065);
+      this.tone(110, 62, 0.2, 'square', 0.035, 0.02);
+      if (isSlagHit) {
+        this.noise(0.18, 520, 1.2, 0.06, 'lowpass');
+      }
+    }
+
+    playWallMiss() {
+      this.tone(240, 115, 0.14, 'sine', 0.045);
+      this.noise(0.08, 1300, 1.8, 0.03, 'bandpass');
+    }
+
+    playTick(urgent = false) {
+      this.tone(urgent ? 880 : 660, urgent ? 820 : 620, 0.075, 'sine', urgent ? 0.045 : 0.025);
+    }
+
+    playEnd() {
+      this.tone(523.25, 440, 0.55, 'triangle', 0.065, 0);
+      this.tone(392.0, 329.63, 0.65, 'sine', 0.06, 0.1);
+      this.tone(261.63, 196.0, 0.85, 'sine', 0.075, 0.2);
+      this.noise(0.5, 1600, 0.8, 0.04, 'bandpass', 0.12);
+    }
+  }
+
+  // ============================================================================
+  // DOM References
+  // ============================================================================
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  const ui = {
+    scoreVal: document.getElementById('scoreVal'),
+    comboVal: document.getElementById('comboVal'),
+    comboCard: document.getElementById('comboCard'),
+    bestVal: document.getElementById('bestVal'),
+    timerVal: document.getElementById('timerVal'),
+    timerCard: document.getElementById('timerCard'),
+    pips: [
+      document.getElementById('pip-0'),
+      document.getElementById('pip-1'),
+      document.getElementById('pip-2'),
+    ],
+    muteBtn: document.getElementById('muteBtn'),
+    iconSoundOn: document.getElementById('iconSoundOn'),
+    iconSoundOff: document.getElementById('iconSoundOff'),
+    restartBtn: document.getElementById('restartBtn'),
+    titleOverlay: document.getElementById('titleOverlay'),
+    endOverlay: document.getElementById('endOverlay'),
+    startBtn: document.getElementById('startBtn'),
+    playAgainBtn: document.getElementById('playAgainBtn'),
+    endScore: document.getElementById('endScore'),
+    endEyebrow: document.getElementById('endEyebrow'),
+    newBestBadge: document.getElementById('newBestBadge'),
+    statSorted: document.getElementById('statSorted'),
+    statDeep: document.getElementById('statDeep'),
+    statFlushes: document.getElementById('statFlushes'),
+    statMaxCombo: document.getElementById('statMaxCombo'),
+    statAcc: document.getElementById('statAcc'),
+    statVented: document.getElementById('statVented'),
+  };
+
+  const sound = new SoundEngine();
+
+  // ============================================================================
+  // Viewport & Offscreen Vault Backdrop Cache
+  // ============================================================================
+  let width = 1280;
+  let height = 720;
+  let dpr = 1;
+  let cx = 640;
+  let cy = 360;
+  let S = 300;
+  let backdropCanvas = document.createElement('canvas');
+
+  function computeLayout() {
+    width = window.innerWidth;
+    height = window.innerHeight;
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Give subtle breathing room for top HUD and bottom control legend
+    const usableH = Math.max(280, height - 108);
+    const usableW = Math.max(280, width - 36);
+    S = Math.min(usableW, usableH) * 0.49;
+    cx = width * 0.5;
+    cy = 58 + usableH * 0.5;
+
+    buildVaultBackdrop();
+  }
+
+  function drawOctagon(c, x, y, r, rot = Math.PI / 8) {
+    c.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = rot + (i * TAU) / 8;
+      const px = x + Math.cos(a) * r;
+      const py = y + Math.sin(a) * r;
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    }
+    c.closePath();
+  }
+
+  function buildVaultBackdrop() {
+    backdropCanvas.width = Math.floor(width * dpr);
+    backdropCanvas.height = Math.floor(height * dpr);
+    const b = backdropCanvas.getContext('2d');
+    b.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Base cryogenic chamber steel gradient
+    const bg = b.createRadialGradient(cx, cy - S * 0.14, S * 0.1, cx, cy, Math.max(width, height) * 0.78);
+    bg.addColorStop(0, '#102b3d');
+    bg.addColorStop(0.32, '#0a1d2b');
+    bg.addColorStop(0.68, '#06131e');
+    bg.addColorStop(1, '#030a11');
+    b.fillStyle = bg;
+    b.fillRect(0, 0, width, height);
+
+    // Subtle hexagonal/grid industrial sub-floor texture
+    b.save();
+    b.strokeStyle = 'rgba(110, 200, 232, 0.045)';
+    b.lineWidth = 1;
+    const step = Math.max(36, Math.round(S * 0.16));
+    for (let x = cx % step; x < width; x += step) {
+      b.beginPath();
+      b.moveTo(x, 0);
+      b.lineTo(x, height);
+      b.stroke();
+    }
+    for (let y = cy % step; y < height; y += step) {
+      b.beginPath();
+      b.moveTo(0, y);
+      b.lineTo(width, y);
+      b.stroke();
+    }
+    b.restore();
+
+    // Radial cryogenic coolant conduits leading from outer vault walls into the containment pit
+    for (let i = 0; i < 8; i++) {
+      const ang = (i * TAU) / 8 + Math.PI / 8;
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      const nx = -sin;
+      const ny = cos;
+      const rStart = S * 0.96;
+      const rEnd = Math.hypot(width, height) * 0.75;
+      const pipeW = i % 2 === 0 ? Math.max(10, S * 0.062) : Math.max(6, S * 0.036);
+
+      // Recessed floor trench
+      b.strokeStyle = 'rgba(2, 8, 14, 0.72)';
+      b.lineWidth = pipeW + 14;
+      b.beginPath();
+      b.moveTo(cx + cos * rStart, cy + sin * rStart);
+      b.lineTo(cx + cos * rEnd, cy + sin * rEnd);
+      b.stroke();
+
+      // Brushed titanium conduit casing
+      b.strokeStyle = i % 2 === 0 ? 'rgba(34, 68, 88, 0.65)' : 'rgba(22, 49, 66, 0.55)';
+      b.lineWidth = pipeW + 4;
+      b.beginPath();
+      b.moveTo(cx + cos * rStart, cy + sin * rStart);
+      b.lineTo(cx + cos * rEnd, cy + sin * rEnd);
+      b.stroke();
+
+      // Inner glowing coolant vein
+      b.strokeStyle = i % 2 === 0 ? 'rgba(56, 224, 255, 0.24)' : 'rgba(130, 232, 255, 0.12)';
+      b.lineWidth = Math.max(2, pipeW * 0.22);
+      b.beginPath();
+      b.moveTo(cx + cos * (S * 1.01), cy + sin * (S * 1.01));
+      b.lineTo(cx + cos * rEnd, cy + sin * rEnd);
+      b.stroke();
+
+      // Conduit collar clamps
+      for (let m = 1; m <= 3; m++) {
+        const cr = S * (1.07 + m * 0.26);
+        b.strokeStyle = 'rgba(132, 212, 238, 0.18)';
+        b.lineWidth = 4;
+        b.beginPath();
+        b.moveTo(cx + cos * cr - nx * (pipeW * 0.72), cy + sin * cr - ny * (pipeW * 0.72));
+        b.lineTo(cx + cos * cr + nx * (pipeW * 0.72), cy + sin * cr + ny * (pipeW * 0.72));
+        b.stroke();
+      }
+    }
+
+    // Outer octagonal bulkhead plating framing the centrifuge bay
+    drawOctagon(b, cx, cy, S * 1.24);
+    b.fillStyle = 'rgba(8, 22, 34, 0.52)';
+    b.fill();
+    b.lineWidth = 3;
+    b.strokeStyle = 'rgba(116, 210, 240, 0.16)';
+    b.stroke();
+
+    drawOctagon(b, cx, cy, S * 1.15);
+    b.lineWidth = 1.5;
+    b.strokeStyle = 'rgba(56, 232, 255, 0.08)';
+    b.stroke();
+
+    // Recessed circular vault pit around the outer collector rings
+    const pitGrad = b.createRadialGradient(cx, cy, S * 0.25, cx, cy, S * 1.08);
+    pitGrad.addColorStop(0, '#071722');
+    pitGrad.addColorStop(0.75, '#05101a');
+    pitGrad.addColorStop(0.92, '#030b13');
+    pitGrad.addColorStop(1, '#0c2333');
+    b.beginPath();
+    b.arc(cx, cy, S * 1.06, 0, TAU);
+    b.fillStyle = pitGrad;
+    b.fill();
+
+    // Heavy beveled containment rim
+    b.beginPath();
+    b.arc(cx, cy, S * GEO.wall + 8, 0, TAU);
+    b.strokeStyle = '#18374a';
+    b.lineWidth = 18;
+    b.stroke();
+
+    b.beginPath();
+    b.arc(cx, cy, S * GEO.wall + 1, 0, TAU);
+    b.strokeStyle = 'rgba(115, 225, 255, 0.32)';
+    b.lineWidth = 2;
+    b.stroke();
+
+    // Containment wall degree ticks & structural bolts
+    for (let i = 0; i < 72; i++) {
+      const a = (i * TAU) / 72;
+      const major = i % 6 === 0;
+      const mid = i % 3 === 0;
+      const r0 = S * GEO.wall + (major ? 4 : 6);
+      const r1 = S * GEO.wall + (major ? 14 : mid ? 11 : 9);
+      b.strokeStyle = major ? 'rgba(175, 238, 255, 0.55)' : 'rgba(110, 195, 225, 0.22)';
+      b.lineWidth = major ? 2 : 1;
+      b.beginPath();
+      b.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+      b.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      b.stroke();
+    }
+
+    // 16 outer flange bolts
+    for (let i = 0; i < 16; i++) {
+      const a = (i * TAU) / 16 + Math.PI / 16;
+      const bx = cx + Math.cos(a) * (S * GEO.wall + 24);
+      const by = cy + Math.sin(a) * (S * GEO.wall + 24);
+      b.beginPath();
+      b.arc(bx, by, 3.2, 0, TAU);
+      b.fillStyle = '#07141f';
+      b.fill();
+      b.lineWidth = 1;
+      b.strokeStyle = 'rgba(130, 215, 240, 0.35)';
+      b.stroke();
+    }
+
+    // Subtle track guide rings under the moving collector rings
+    [
+      (GEO.innerIn + GEO.innerOut) * 0.5,
+      (GEO.outerIn + GEO.outerOut) * 0.5,
+    ].forEach((rf) => {
+      b.beginPath();
+      b.arc(cx, cy, S * rf, 0, TAU);
+      b.strokeStyle = 'rgba(92, 188, 222, 0.08)';
+      b.lineWidth = S * 0.125;
+      b.stroke();
+
+      b.beginPath();
+      b.arc(cx, cy, S * rf, 0, TAU);
+      b.setLineDash([4, 12]);
+      b.strokeStyle = 'rgba(140, 226, 255, 0.14)';
+      b.lineWidth = 1;
+      b.stroke();
+      b.setLineDash([]);
+    });
+
+    // Corner cryogenic exhaust grates (visual source of mist plumes)
+    const corners = [
+      [0.09 * width, 0.16 * height],
+      [0.91 * width, 0.16 * height],
+      [0.09 * width, 0.88 * height],
+      [0.91 * width, 0.88 * height],
+    ];
+    corners.forEach(([vx, vy]) => {
+      const vg = b.createRadialGradient(vx, vy, 2, vx, vy, 78);
+      vg.addColorStop(0, 'rgba(110, 225, 255, 0.14)');
+      vg.addColorStop(1, 'rgba(10, 32, 48, 0)');
+      b.fillStyle = vg;
+      b.beginPath();
+      b.arc(vx, vy, 78, 0, TAU);
+      b.fill();
+    });
+
+    // Subtle frosted crystalline corner vignette
+    const vig = b.createRadialGradient(cx, cy, S * 0.82, cx, cy, Math.max(width, height) * 0.72);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(0.7, 'rgba(2, 10, 18, 0.18)');
+    vig.addColorStop(1, 'rgba(2, 8, 16, 0.66)');
+    b.fillStyle = vig;
+    b.fillRect(0, 0, width, height);
+
+    // Subtle frost hairline cracks at far corners for cryogenic character
+    b.save();
+    b.strokeStyle = 'rgba(185, 240, 255, 0.08)';
+    b.lineWidth = 1;
+    const crackOrigins = [
+      [0, 0, 0.7],
+      [width, 0, 2.4],
+      [0, height, -0.7],
+      [width, height, -2.4],
+    ];
+    crackOrigins.forEach(([ox, oy, baseA]) => {
+      for (let k = 0; k < 5; k++) {
+        let px = ox;
+        let py = oy;
+        let ang = baseA + (k - 2) * 0.24;
+        b.beginPath();
+        b.moveTo(px, py);
+        for (let seg = 0; seg < 4; seg++) {
+          const len = 18 + ((k * 7 + seg * 13) % 24);
+          ang += Math.sin(k * 3 + seg * 1.9) * 0.28;
+          px += Math.cos(ang) * len;
+          py += Math.sin(ang) * len;
+          b.lineTo(px, py);
+        }
+        b.stroke();
+      }
+    });
+    b.restore();
+  }
+
+  // ============================================================================
+  // Game State
+  // ============================================================================
+  const state = {
+    mode: 'title', // 'title' | 'playing' | 'ended'
+    time: 0,
+    timeLeft: ROUND_DURATION,
+    lastWholeSec: Math.ceil(ROUND_DURATION),
+    score: 0,
+    best: 0,
+    combo: 1,
+    maxCombo: 1,
+    sorted: 0,
+    deepLocks: 0,
+    flushes: 0,
+    vented: 0,
+    attempts: 0,
+    flushPips: [false, false, false], // cobalt, amber, rose
+
+    // Centrifuge drum state
+    drumAngle: 0,
+    drumSpeed: 1.05, // rad/s base
+    drumRecoil: 0,
+    coolant: 1.0, // 0..1 cryo-brake reserve
+    braking: false,
+    ejectTimer: 0,
+    ejectInterval: 2.65,
+    activeOre: null, // currently queued ore inside extraction lock
+
+    // Outer collector rings
+    innerRing: {
+      angle: -Math.PI / 2,
+      targetAngle: -Math.PI / 2,
+      vel: 0,
+      bays: ['cobalt', 'amber', 'rose'],
+      flash: [0, 0, 0],     // +positive ice flash, -negative error flash
+      pulse: [0, 0, 0],     // spring scale punch
+    },
+    outerRing: {
+      angle: -Math.PI / 2 + Math.PI / 3,
+      speed: -0.26,
+      bays: ['cobalt', 'amber', 'rose'],
+      flash: [0, 0, 0],
+      pulse: [0, 0, 0],
+    },
+
+    // Input mode
+    inputMode: 'mouse', // 'mouse' | 'keyboard'
+    pointerAngle: -Math.PI / 2,
+    keys: {
+      left: false,
+      right: false,
+      brake: false,
+    },
+
+    // World entities
+    tumblers: [],     // mixed ores tumbling inside drum
+    projectiles: [],  // ejected ores flying radially outward
+    particles: [],
+    shockwaves: [],
+    popups: [],
+    mist: [],
+    dust: [],
+
+    // Camera juice
+    shake: 0,
+    flashOverlay: 0,
+    flashColor: '56, 232, 255',
+    turbineAngle: 0,
+    comboPopTimer: 0,
+    bonusFlashTimer: 0,
+    newBest: false,
+  };
+
+  // Load persisted high score safely
+  try {
+    const saved = parseInt(localStorage.getItem(STORAGE_KEY) || '0', 10);
+    if (Number.isFinite(saved) && saved > 0) state.best = saved;
+  } catch {
+    // ignore storage restrictions
+  }
+  ui.bestVal.textContent = state.best.toLocaleString();
+
+  // ============================================================================
+  // Ambient Vault Particles (Cryo Mist + Floating Ice Dust)
+  // ============================================================================
+  function initAtmosphere() {
+    state.mist = [];
+    for (let i = 0; i < 18; i++) {
+      state.mist.push(spawnMist(true));
+    }
+    state.dust = [];
+    for (let i = 0; i < 42; i++) {
+      state.dust.push({
+        x: Math.random() * width,
+        y: Math.random() * height,
+        vx: rand(-10, 10),
+        vy: rand(-12, -2),
+        r: rand(0.9, 2.4),
+        a: rand(0.14, 0.48),
+        phase: rand(0, TAU),
+      });
+    }
+  }
+
+  function spawnMist(randomLife = false) {
+    const corner = (Math.random() * 4) | 0;
+    const ox = corner % 2 === 0 ? -40 : width + 40;
+    const oy = corner < 2 ? height * 0.14 : height * 0.88;
+    const tx = cx + rand(-S * 0.9, S * 0.9);
+    const ty = cy + rand(-S * 0.65, S * 0.65);
+    const d = Math.hypot(tx - ox, ty - oy) || 1;
+    const spd = rand(18, 36);
+    const maxLife = rand(8, 14);
+    return {
+      x: randomLife ? lerp(ox, tx, Math.random()) : ox,
+      y: randomLife ? lerp(oy, ty, Math.random()) : oy,
+      vx: ((tx - ox) / d) * spd,
+      vy: ((ty - oy) / d) * spd,
+      r: rand(90, 175),
+      life: randomLife ? rand(0, maxLife) : 0,
+      maxLife,
+      alpha: rand(0.032, 0.068),
+    };
+  }
+
+  // ============================================================================
+  // Ore Spawning & Tumbling Physics Inside the Centrifuge
+  // ============================================================================
+  function chooseNextOreType() {
+    const progress = clamp(1 - state.timeLeft / ROUND_DURATION, 0, 1);
+    const r = Math.random();
+    const slagChance = state.mode === 'playing' ? 0.1 + progress * 0.12 : 0.12;
+    const prismChance = 0.08;
+
+    if (r < slagChance) return 'slag';
+    if (r < slagChance + prismChance) return 'prism';
+
+    // Gently bias toward unlit flush pips so flushes feel dynamic and fair
+    const needed = CORE_TYPES.filter((_, i) => !state.flushPips[i]);
+    if (needed.length > 0 && Math.random() < 0.42) {
+      return needed[(Math.random() * needed.length) | 0];
+    }
+    return pickCoreType();
+  }
+
+  function createTumbler(type) {
+    const a = rand(0, TAU);
+    const dist = rand(0.05, 0.25) * S;
+    return {
+      type: type || chooseNextOreType(),
+      x: Math.cos(a) * dist,
+      y: Math.sin(a) * dist,
+      vx: rand(-30, 30),
+      vy: rand(-30, 30),
+      rot: rand(0, TAU),
+      vrot: rand(-2.4, 2.4),
+      size: type === 'prism' ? 1.08 : type === 'slag' ? 1.06 : rand(0.92, 1.06),
+      pulse: rand(0, TAU),
+    };
+  }
+
+  function seedTumblers() {
+    state.tumblers = [];
+    // Ensure a nice balanced visible mix inside the drum right away
+    for (let i = 0; i < 4; i++) {
+      state.tumblers.push(createTumbler('cobalt'));
+      state.tumblers.push(createTumbler('amber'));
+      state.tumblers.push(createTumbler('rose'));
+    }
+    state.tumblers.push(createTumbler('slag'));
+    state.tumblers.push(createTumbler('slag'));
+    state.tumblers.push(createTumbler('prism'));
+    state.tumblers.push(createTumbler(pickCoreType()));
+
+    // Shuffle slightly and pull first active ore into the extraction lock
+    for (let i = state.tumblers.length - 1; i > 0; i--) {
+      const j = (Math.random() * (i + 1)) | 0;
+      const tmp = state.tumblers[i];
+      state.tumblers[i] = state.tumblers[j];
+      state.tumblers[j] = tmp;
+    }
+    loadNextOre();
+  }
+
+  function loadNextOre() {
+    // Prefer pulling a tumbler closest to the rim / oldest in queue
+    let next = state.tumblers.shift();
+    if (!next) {
+      next = createTumbler(chooseNextOreType());
+    }
+    // Keep title screen clean and exciting
+    if (state.mode === 'title' && next.type === 'slag') {
+      next.type = pickCoreType();
+    }
+    state.activeOre = {
+      type: next.type,
+      size: next.size,
+      rot: next.rot,
+      loadAnim: 0,
+    };
+    state.ejectTimer = 0;
+
+    // Replenish the tumbling mix inside the drum so it always feels brimming
+    state.tumblers.push(createTumbler(chooseNextOreType()));
+  }
+
+  function ejectActiveOre(manual = true) {
+    if (state.mode !== 'playing' || !state.activeOre) return;
+
+    const ore = state.activeOre;
+    const angle = normalizeAngle(state.drumAngle);
+    const startR = S * GEO.drumOuter;
+    const speed = S * (manual ? 2.15 : 1.9);
+
+    state.projectiles.push({
+      type: ore.type,
+      angle,
+      r: startR,
+      prevR: startR,
+      speed,
+      rot: ore.rot,
+      vrot: ore.type === 'slag' ? 7.5 : 4.2,
+      size: ore.size,
+      trail: [],
+      manual,
+    });
+
+    state.drumRecoil = Math.min(1, state.drumRecoil + 0.85);
+    sound.playEject(ore.type === 'slag');
+
+    // Nozzle cryo-puff burst
+    const nx = cx + Math.cos(angle) * startR;
+    const ny = cy + Math.sin(angle) * startR;
+    const def = ORES[ore.type];
+    spawnBurst(nx, ny, def.color, 9, angle, 0.75, 160, 0.34);
+
+    // Subtle kickback steam puffs perpendicular to nozzle
+    spawnBurst(nx, ny, '#d8f6ff', 4, angle + Math.PI * 0.5, 0.5, 70, 0.38);
+    spawnBurst(nx, ny, '#d8f6ff', 4, angle - Math.PI * 0.5, 0.5, 70, 0.38);
+
+    state.activeOre = null;
+    loadNextOre();
+  }
+
+  // ============================================================================
+  // Collector Ring Hit Testing
+  // ============================================================================
+  function checkRingHit(ring, angle, baySpan) {
+    const half = baySpan * 0.5;
+    for (let i = 0; i < 3; i++) {
+      const center = ring.angle + (i * TAU) / 3;
+      const d = Math.abs(angleDiff(angle, center));
+      if (d <= half) {
+        return { hit: true, bayIndex: i, type: ring.bays[i], center };
+      }
+    }
+    return { hit: false, bayIndex: -1, type: null, center: angle };
+  }
+
+  function predictShot(angle, oreType) {
+    const innerHit = checkRingHit(state.innerRing, angle, GEO.innerBaySpan);
+    if (innerHit.hit) {
+      if (oreType === 'slag') {
+        return { targetRing: 'inner', bayIndex: innerHit.bayIndex, status: 'slag-hit', r: S * (GEO.innerIn + GEO.innerOut) * 0.5 };
+      }
+      if (oreType === 'prism') {
+        return { targetRing: 'inner', bayIndex: innerHit.bayIndex, status: 'wild', r: S * (GEO.innerIn + GEO.innerOut) * 0.5 };
+      }
+      return {
+        targetRing: 'inner',
+        bayIndex: innerHit.bayIndex,
+        status: innerHit.type === oreType ? 'match' : 'wrong',
+        r: S * (GEO.innerIn + GEO.innerOut) * 0.5,
+      };
+    }
+
+    const outerHit = checkRingHit(state.outerRing, angle, GEO.outerBaySpan);
+    if (outerHit.hit) {
+      if (oreType === 'slag') {
+        return { targetRing: 'outer', bayIndex: outerHit.bayIndex, status: 'slag-hit', r: S * (GEO.outerIn + GEO.outerOut) * 0.5 };
+      }
+      if (oreType === 'prism') {
+        return { targetRing: 'outer', bayIndex: outerHit.bayIndex, status: 'deep-wild', r: S * (GEO.outerIn + GEO.outerOut) * 0.5 };
+      }
+      return {
+        targetRing: 'outer',
+        bayIndex: outerHit.bayIndex,
+        status: outerHit.type === oreType ? 'deep-match' : 'wrong',
+        r: S * (GEO.outerIn + GEO.outerOut) * 0.5,
+      };
+    }
+
+    return {
+      targetRing: 'wall',
+      bayIndex: -1,
+      status: oreType === 'slag' ? 'vent' : 'miss',
+      r: S * GEO.wall,
+    };
+  }
+
+  // ============================================================================
+  // VFX Helpers
+  // ============================================================================
+  function spawnBurst(x, y, color, count, dir = 0, spread = Math.PI, speed = 170, maxLife = 0.5) {
+    for (let i = 0; i < count; i++) {
+      const a = dir + rand(-spread, spread);
+      const sp = rand(speed * 0.32, speed);
+      state.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        r: rand(1.8, 4.4),
+        color,
+        life: 0,
+        maxLife: rand(maxLife * 0.55, maxLife * 1.15),
+        shard: Math.random() < 0.55,
+        rot: rand(0, TAU),
+        vrot: rand(-8, 8),
+      });
+    }
+  }
+
+  function spawnShockwave(x, y, r0, r1, color, lw = 3.5, dur = 0.45) {
+    state.shockwaves.push({ x, y, r: r0, r0, r1, color, lw, life: 0, maxLife: dur });
+  }
+
+  function spawnPopup(x, y, text, color = '#eaf8ff', sub = '', scale = 1) {
+    state.popups.push({
+      x,
+      y,
+      vy: -56,
+      text,
+      sub,
+      color,
+      scale,
+      life: 0,
+      maxLife: 0.95,
+    });
+  }
+
+  function addTimeBonus(seconds) {
+    state.timeLeft = Math.min(99.9, state.timeLeft + seconds);
+    state.bonusFlashTimer = 0.45;
+  }
+
+  function triggerCryoFlush() {
+    state.flushes += 1;
+    state.flushPips = [false, false, false];
+    const bonus = 450 + (state.combo - 1) * 40;
+    state.score += bonus;
+    addTimeBonus(4.5);
+
+    state.shake = Math.max(state.shake, 9);
+    state.flashOverlay = 0.28;
+    state.flashColor = '185, 255, 240';
+
+    state.innerRing.flash = [1, 1, 1];
+    state.innerRing.pulse = [1, 1, 1];
+    state.outerRing.flash = [0.7, 0.7, 0.7];
+
+    spawnShockwave(cx, cy, S * GEO.drumOuter, S * 1.12, '#b9fff0', 5, 0.65);
+    spawnShockwave(cx, cy, S * GEO.innerIn, S * 0.98, '#38e8ff', 3, 0.55);
+    for (let i = 0; i < 3; i++) {
+      const a = state.innerRing.angle + (i * TAU) / 3;
+      const px = cx + Math.cos(a) * S * 0.62;
+      const py = cy + Math.sin(a) * S * 0.62;
+      spawnBurst(px, py, ORES[CORE_TYPES[i]].color, 14, a, Math.PI, 220, 0.62);
+    }
+    spawnPopup(cx, cy - S * 0.12, 'CRYO FLUSH!', '#b9fff0', `+${bonus}  +4.5s`, 1.28);
+    sound.playFlush();
+  }
+
+  function markFlushPip(oreType) {
+    if (oreType === 'prism') {
+      const idx = state.flushPips.findIndex((p) => !p);
+      if (idx !== -1) state.flushPips[idx] = true;
+    } else if (ORES[oreType] && ORES[oreType].index < 3) {
+      state.flushPips[ORES[oreType].index] = true;
+    }
+    if (state.flushPips.every(Boolean)) {
+      triggerCryoFlush();
+    }
+  }
+
+  function resolveCapture(proj, ringName, hit) {
+    const isOuter = ringName === 'outer';
+    const ring = isOuter ? state.outerRing : state.innerRing;
+    const midR = S * (isOuter ? (GEO.outerIn + GEO.outerOut) * 0.5 : (GEO.innerIn + GEO.innerOut) * 0.5);
+    const px = cx + Math.cos(proj.angle) * midR;
+    const py = cy + Math.sin(proj.angle) * midR;
+    const def = ORES[proj.type];
+
+    state.attempts += 1;
+
+    // Slag caught inside a collector bay = hazard hit!
+    if (proj.type === 'slag') {
+      state.combo = 1;
+      state.timeLeft = Math.max(0, state.timeLeft - 1.5);
+      ring.flash[hit.bayIndex] = -1.0;
+      ring.pulse[hit.bayIndex] = 0.85;
+      state.shake = Math.max(state.shake, 10);
+      state.flashOverlay = 0.24;
+      state.flashColor = '255, 76, 59';
+      spawnBurst(px, py, '#ff4c3b', 18, proj.angle + Math.PI, 1.3, 210, 0.52);
+      spawnShockwave(px, py, 8, S * 0.2, '#ff4c3b', 3, 0.38);
+      spawnPopup(px, py, 'SLAG JAM', '#ff7b6e', '-1.5s', 1.0);
+      sound.playError(true);
+      return;
+    }
+
+    // Wildcard Frost-Prism
+    if (proj.type === 'prism') {
+      state.sorted += 1;
+      if (isOuter) state.deepLocks += 1;
+      state.combo = Math.min(8, state.combo + 1);
+      state.maxCombo = Math.max(state.maxCombo, state.combo);
+      state.comboPopTimer = 0.2;
+      const base = isOuter ? 450 : 300;
+      const pts = base * state.combo;
+      state.score += pts;
+      addTimeBonus(isOuter ? 3.5 : 2.0);
+      ring.flash[hit.bayIndex] = 1.0;
+      ring.pulse[hit.bayIndex] = 1.0;
+      state.shake = Math.max(state.shake, isOuter ? 6 : 4);
+      spawnBurst(px, py, '#b9fff0', isOuter ? 24 : 16, proj.angle + Math.PI, 1.6, 220, 0.58);
+      spawnShockwave(px, py, 10, S * (isOuter ? 0.26 : 0.18), '#b9fff0', 3.2, 0.44);
+      spawnPopup(
+        px,
+        py,
+        isOuter ? 'PRISM DEEP!' : 'PRISM WILD',
+        '#d6fff8',
+        `+${pts}  +${isOuter ? '3.5' : '2.0'}s`,
+        isOuter ? 1.18 : 1.04
+      );
+      sound.playPrism(isOuter);
+      markFlushPip('prism');
+      return;
+    }
+
+    // Matching color bay
+    if (proj.type === hit.type) {
+      state.sorted += 1;
+      state.combo = Math.min(8, state.combo + 1);
+      state.maxCombo = Math.max(state.maxCombo, state.combo);
+      state.comboPopTimer = 0.18;
+      ring.flash[hit.bayIndex] = 1.0;
+      ring.pulse[hit.bayIndex] = isOuter ? 1.0 : 0.72;
+
+      if (isOuter) {
+        state.deepLocks += 1;
+        const pts = 250 * state.combo;
+        state.score += pts;
+        addTimeBonus(1.5);
+        state.shake = Math.max(state.shake, 5.5);
+        state.flashOverlay = 0.12;
+        state.flashColor = '140, 245, 255';
+        spawnBurst(px, py, def.color, 22, proj.angle + Math.PI, 1.5, 230, 0.56);
+        spawnBurst(px, py, def.core, 8, proj.angle + Math.PI, 1.2, 160, 0.4);
+        spawnShockwave(px, py, 8, S * 0.24, def.color, 3.5, 0.42);
+        spawnPopup(px, py, `DEEP +${pts}`, def.core, '+1.5s', 1.15);
+        sound.playDeepCatch(state.combo);
+      } else {
+        const pts = 100 * state.combo;
+        state.score += pts;
+        state.shake = Math.max(state.shake, 2.5);
+        spawnBurst(px, py, def.color, 13, proj.angle + Math.PI, 1.2, 175, 0.42);
+        spawnShockwave(px, py, 6, S * 0.14, def.color, 2.4, 0.3);
+        spawnPopup(px, py, `+${pts}`, def.color, '', 0.98);
+        sound.playInnerCatch(state.combo);
+      }
+
+      markFlushPip(proj.type);
+      return;
+    }
+
+    // Wrong color bay (mismatch)
+    state.combo = 1;
+    ring.flash[hit.bayIndex] = -0.95;
+    ring.pulse[hit.bayIndex] = 0.6;
+    state.shake = Math.max(state.shake, 6);
+    spawnBurst(px, py, '#ff7766', 12, proj.angle + Math.PI, 1.2, 150, 0.38);
+    spawnPopup(px, py, 'MISMATCH', '#ff9b8a', '×1', 0.95);
+    sound.playError(false);
+  }
+
+  function resolveWallHit(proj) {
+    const px = cx + Math.cos(proj.angle) * S * GEO.wall;
+    const py = cy + Math.sin(proj.angle) * S * GEO.wall;
+
+    state.attempts += 1;
+
+    if (proj.type === 'slag') {
+      state.vented += 1;
+      state.sorted += 1;
+      state.combo = Math.min(8, state.combo + 1);
+      state.maxCombo = Math.max(state.maxCombo, state.combo);
+      state.comboPopTimer = 0.16;
+      const pts = 75 * state.combo;
+      state.score += pts;
+      spawnBurst(px, py, '#ff9a68', 14, proj.angle + Math.PI, 1.4, 210, 0.44);
+      spawnBurst(px, py, '#b9fff0', 6, proj.angle + Math.PI, 1.1, 160, 0.35);
+      spawnShockwave(px, py, 6, S * 0.16, '#b9fff0', 2.4, 0.34);
+      spawnPopup(px, py, `VENTED +${pts}`, '#b9fff0', '', 0.98);
+      sound.playVent();
+    } else {
+      state.combo = 1;
+      const def = ORES[proj.type];
+      spawnBurst(px, py, def.color, 9, proj.angle + Math.PI, 1.2, 140, 0.34);
+      spawnPopup(px, py, 'MISS', '#9bb9ca', '×1', 0.9);
+      sound.playWallMiss();
+    }
+  }
+
+  // ============================================================================
+  // UI Sync & Round Lifecycle
+  // ============================================================================
+  function updateHud() {
+    ui.scoreVal.textContent = state.score.toLocaleString();
+    ui.comboVal.textContent = `×${state.combo}`;
+    ui.comboCard.classList.toggle('hot', state.combo >= 3);
+    ui.comboCard.classList.toggle('pop', state.comboPopTimer > 0);
+    ui.bestVal.textContent = Math.max(state.best, state.score).toLocaleString();
+
+    const t = Math.max(0, state.timeLeft);
+    ui.timerVal.textContent = t.toFixed(1);
+    ui.timerCard.classList.toggle('urgent', state.mode === 'playing' && t <= 12 && t > 0);
+    ui.timerCard.classList.toggle('bonus-flash', state.bonusFlashTimer > 0);
+
+    for (let i = 0; i < 3; i++) {
+      ui.pips[i].classList.toggle('active', state.flushPips[i]);
+    }
+  }
+
+  function startGame() {
+    sound.playStart();
+    state.mode = 'playing';
+    state.timeLeft = ROUND_DURATION;
+    state.lastWholeSec = Math.ceil(ROUND_DURATION);
+    state.score = 0;
+    state.combo = 1;
+    state.maxCombo = 1;
+    state.sorted = 0;
+    state.deepLocks = 0;
+    state.flushes = 0;
+    state.vented = 0;
+    state.attempts = 0;
+    state.flushPips = [false, false, false];
+    state.coolant = 1.0;
+    state.braking = false;
+    state.newBest = false;
+
+    state.projectiles = [];
+    state.particles = [];
+    state.shockwaves = [];
+    state.popups = [];
+    state.drumRecoil = 0;
+    state.shake = 0;
+    state.flashOverlay = 0.22;
+    state.flashColor = '56, 232, 255';
+    state.innerRing.flash = [0.6, 0.6, 0.6];
+    state.outerRing.flash = [0.4, 0.4, 0.4];
+
+    seedTumblers();
+    spawnShockwave(cx, cy, S * GEO.drumInner, S * 1.04, '#38e8ff', 3.5, 0.52);
+
+    ui.titleOverlay.classList.add('hidden');
+    ui.endOverlay.classList.add('hidden');
+    updateHud();
+  }
+
+  function endGame() {
+    state.mode = 'ended';
+    state.braking = false;
+    state.timeLeft = 0;
+    sound.playEnd();
+
+    if (state.score > state.best) {
+      state.best = state.score;
+      state.newBest = true;
+      try {
+        localStorage.setItem(STORAGE_KEY, String(state.best));
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    const acc = state.attempts > 0 ? Math.round((state.sorted / state.attempts) * 100) : 100;
+    ui.endScore.textContent = state.score.toLocaleString();
+    ui.endEyebrow.textContent = state.newBest ? 'EXTRACTION RECORD' : 'CYCLE COMPLETE';
+    ui.newBestBadge.classList.toggle('hidden', !state.newBest);
+    ui.statSorted.textContent = state.sorted;
+    ui.statDeep.textContent = state.deepLocks;
+    ui.statFlushes.textContent = state.flushes;
+    ui.statMaxCombo.textContent = `×${state.maxCombo}`;
+    ui.statAcc.textContent = `${acc}%`;
+    ui.statVented.textContent = state.vented;
+
+    ui.endOverlay.classList.remove('hidden');
+    updateHud();
+  }
+
+  // ============================================================================
+  // Update Loop
+  // ============================================================================
+  function update(dt) {
+    state.time += dt;
+    state.turbineAngle += dt * (state.mode === 'playing' ? 0.28 : 0.14);
+
+    // Update ambient mist & ice dust
+    for (let i = 0; i < state.mist.length; i++) {
+      const m = state.mist[i];
+      m.x += m.vx * dt;
+      m.y += m.vy * dt;
+      m.life += dt;
+      if (m.life >= m.maxLife) {
+        state.mist[i] = spawnMist(false);
+      }
+    }
+    for (let i = 0; i < state.dust.length; i++) {
+      const d = state.dust[i];
+      d.x += (d.vx + Math.sin(state.time * 0.6 + d.phase) * 5) * dt;
+      d.y += d.vy * dt;
+      if (d.y < -10) {
+        d.y = height + 10;
+        d.x = Math.random() * width;
+      }
+      if (d.x < -10) d.x = width + 10;
+      if (d.x > width + 10) d.x = -10;
+    }
+
+    // Decay visual timers
+    state.shake = Math.max(0, state.shake - dt * 28);
+    state.flashOverlay = Math.max(0, state.flashOverlay - dt * 1.4);
+    state.drumRecoil = Math.max(0, state.drumRecoil - dt * 4.5);
+    state.comboPopTimer = Math.max(0, state.comboPopTimer - dt);
+    state.bonusFlashTimer = Math.max(0, state.bonusFlashTimer - dt);
+
+    for (let i = 0; i < 3; i++) {
+      state.innerRing.flash[i] *= Math.pow(0.05, dt);
+      state.innerRing.pulse[i] *= Math.pow(0.02, dt);
+      state.outerRing.flash[i] *= Math.pow(0.05, dt);
+      state.outerRing.pulse[i] *= Math.pow(0.02, dt);
+    }
+
+    // Drum speed & Cryo-Brake
+    const progress = clamp(1 - state.timeLeft / ROUND_DURATION, 0, 1);
+    const wantBrake = state.mode === 'playing' && state.keys.brake && state.coolant > 0.04;
+    state.braking = wantBrake;
+
+    if (wantBrake) {
+      state.coolant = Math.max(0, state.coolant - dt * 0.42);
+    } else {
+      state.coolant = Math.min(1, state.coolant + dt * 0.28);
+    }
+
+    const baseDrumSpeed = state.mode === 'playing'
+      ? 0.92 + progress * 0.62 + (state.combo - 1) * 0.045
+      : 0.42;
+    const targetDrumSpeed = wantBrake ? baseDrumSpeed * 0.24 : baseDrumSpeed;
+    state.drumSpeed = lerp(state.drumSpeed, targetDrumSpeed, 1 - Math.exp(-dt * 9));
+    state.drumAngle = normalizeAngle(state.drumAngle + state.drumSpeed * dt);
+
+    // Outer ring smooth counter-rotation
+    const outerTargetSpeed = state.mode === 'playing'
+      ? -(0.24 + progress * 0.22 + (state.combo - 1) * 0.015) * (wantBrake ? 0.35 : 1)
+      : -0.16;
+    state.outerRing.speed = lerp(state.outerRing.speed, outerTargetSpeed, 1 - Math.exp(-dt * 4));
+    state.outerRing.angle = normalizeAngle(state.outerRing.angle + state.outerRing.speed * dt);
+
+    // Inner ring player control
+    if (state.mode === 'playing') {
+      const keyDir = (state.keys.right ? 1 : 0) - (state.keys.left ? 1 : 0);
+      if (keyDir !== 0) {
+        state.inputMode = 'keyboard';
+        state.innerRing.targetAngle = normalizeAngle(state.innerRing.targetAngle + keyDir * 3.1 * dt);
+      } else if (state.inputMode === 'mouse') {
+        state.innerRing.targetAngle = state.pointerAngle;
+      }
+      const dAng = angleDiff(state.innerRing.targetAngle, state.innerRing.angle);
+      state.innerRing.angle = normalizeAngle(state.innerRing.angle + dAng * (1 - Math.exp(-dt * 18)));
+    } else {
+      // Gentle showcase rotation on title / end screen
+      state.innerRing.angle = normalizeAngle(state.innerRing.angle + dt * 0.22);
+      state.innerRing.targetAngle = state.innerRing.angle;
+    }
+
+    // Active ore load animation & auto-eject tension timer
+    if (state.activeOre) {
+      state.activeOre.loadAnim = Math.min(1, state.activeOre.loadAnim + dt * 6.5);
+      state.activeOre.rot += dt * (state.activeOre.type === 'slag' ? 2.5 : 1.1);
+
+      if (state.mode === 'playing') {
+        state.ejectInterval = clamp(2.85 - progress * 1.1, 1.65, 2.85);
+        state.ejectTimer += dt * (wantBrake ? 0.45 : 1);
+        if (state.ejectTimer >= state.ejectInterval) {
+          ejectActiveOre(false);
+        }
+      }
+    }
+
+    // Countdown timer
+    if (state.mode === 'playing') {
+      state.timeLeft -= dt;
+      const whole = Math.ceil(state.timeLeft);
+      if (whole < state.lastWholeSec && whole > 0 && whole <= 10) {
+        sound.playTick(whole <= 5);
+      }
+      state.lastWholeSec = whole;
+      if (state.timeLeft <= 0) {
+        endGame();
+      }
+    }
+
+    // Update tumbling mixed ores inside central centrifuge drum
+    updateTumblers(dt);
+
+    // Update flying projectiles
+    updateProjectiles(dt);
+
+    // Update particles
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const p = state.particles[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        state.particles.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= Math.pow(0.18, dt);
+      p.vy *= Math.pow(0.18, dt);
+      p.rot += p.vrot * dt;
+    }
+
+    // Update shockwaves
+    for (let i = state.shockwaves.length - 1; i >= 0; i--) {
+      const sw = state.shockwaves[i];
+      sw.life += dt;
+      if (sw.life >= sw.maxLife) {
+        state.shockwaves.splice(i, 1);
+        continue;
+      }
+      const t = 1 - Math.pow(1 - sw.life / sw.maxLife, 3);
+      sw.r = lerp(sw.r0, sw.r1, t);
+    }
+
+    // Update floating score popups
+    for (let i = state.popups.length - 1; i >= 0; i--) {
+      const pop = state.popups[i];
+      pop.life += dt;
+      if (pop.life >= pop.maxLife) {
+        state.popups.splice(i, 1);
+        continue;
+      }
+      pop.y += pop.vy * dt;
+      pop.vy *= Math.pow(0.28, dt);
+    }
+
+    updateHud();
+  }
+
+  function updateTumblers(dt) {
+    const drumR = S * GEO.drumInner;
+    const oreR = Math.max(8, S * 0.056);
+    const maxDist = Math.max(12, drumR - oreR - 3);
+    const omega = state.drumSpeed;
+
+    for (let i = 0; i < state.tumblers.length; i++) {
+      const o = state.tumblers[i];
+      const dist = Math.hypot(o.x, o.y) || 0.001;
+      const nx = o.x / dist;
+      const ny = o.y / dist;
+      const tx = -ny;
+      const ty = nx;
+
+      // Centrifugal outward push + swirling tangential drag
+      const accelOut = omega * omega * dist * 1.45 + S * 0.14;
+      const swirlTarget = dist * omega * 1.08 + S * 0.11;
+      const currSwirl = o.vx * tx + o.vy * ty;
+      const tangentialForce = (swirlTarget - currSwirl) * 4.2;
+
+      o.vx += (nx * accelOut + tx * tangentialForce) * dt;
+      o.vy += (ny * accelOut + ty * tangentialForce) * dt;
+
+      // Gentle turbulence so mixed ores keep cycling naturally
+      o.vx += Math.sin(state.time * 2.1 + i * 1.7) * 14 * dt;
+      o.vy += Math.cos(state.time * 1.9 + i * 2.3) * 14 * dt;
+
+      o.vx *= Math.pow(0.32, dt);
+      o.vy *= Math.pow(0.32, dt);
+
+      o.x += o.vx * dt;
+      o.y += o.vy * dt;
+      o.rot += (o.vrot + omega * 0.65) * dt;
+
+      // Clamp to inner centrifuge drum wall
+      const nd = Math.hypot(o.x, o.y);
+      if (nd > maxDist) {
+        const ux = o.x / nd;
+        const uy = o.y / nd;
+        o.x = ux * maxDist;
+        o.y = uy * maxDist;
+        const vn = o.vx * ux + o.vy * uy;
+        if (vn > 0) {
+          o.vx -= 1.38 * vn * ux;
+          o.vy -= 1.38 * vn * uy;
+        }
+      }
+    }
+
+    // Soft circle-circle separation so ores pack and jostle vividly
+    const minSep = oreR * 1.88;
+    const minSepSq = minSep * minSep;
+    for (let i = 0; i < state.tumblers.length; i++) {
+      for (let j = i + 1; j < state.tumblers.length; j++) {
+        const a = state.tumblers[i];
+        const b = state.tumblers[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dSq = dx * dx + dy * dy;
+        if (dSq > 0.0001 && dSq < minSepSq) {
+          const d = Math.sqrt(dSq);
+          const overlap = (minSep - d) * 0.5;
+          const ux = dx / d;
+          const uy = dy / d;
+          a.x -= ux * overlap;
+          a.y -= uy * overlap;
+          b.x += ux * overlap;
+          b.y += uy * overlap;
+        }
+      }
+    }
+  }
+
+  function updateProjectiles(dt) {
+    const innerMidR = S * (GEO.innerIn + GEO.innerOut) * 0.5;
+    const outerMidR = S * (GEO.outerIn + GEO.outerOut) * 0.5;
+    const wallR = S * GEO.wall;
+
+    for (let i = state.projectiles.length - 1; i >= 0; i--) {
+      const p = state.projectiles[i];
+      p.prevR = p.r;
+      p.r += p.speed * dt;
+      p.rot += p.vrot * dt;
+
+      // Record glowing radial trail
+      p.trail.push({
+        x: cx + Math.cos(p.angle) * p.r,
+        y: cy + Math.sin(p.angle) * p.r,
+      });
+      if (p.trail.length > 9) p.trail.shift();
+
+      // Check Inner Collector Ring crossing (continuous radial test -> zero tunneling)
+      if (p.prevR < innerMidR && p.r >= innerMidR) {
+        const hit = checkRingHit(state.innerRing, p.angle, GEO.innerBaySpan);
+        if (hit.hit) {
+          resolveCapture(p, 'inner', hit);
+          state.projectiles.splice(i, 1);
+          continue;
+        }
+      }
+
+      // Check Outer Collector Ring crossing
+      if (p.prevR < outerMidR && p.r >= outerMidR) {
+        const hit = checkRingHit(state.outerRing, p.angle, GEO.outerBaySpan);
+        if (hit.hit) {
+          resolveCapture(p, 'outer', hit);
+          state.projectiles.splice(i, 1);
+          continue;
+        }
+      }
+
+      // Outer containment wall
+      if (p.r >= wallR - 4) {
+        resolveWallHit(p);
+        state.projectiles.splice(i, 1);
+      }
+    }
+  }
+
+  // ============================================================================
+  // Rendering
+  // ============================================================================
+  function render() {
+    ctx.save();
+
+    // Micro screen shake
+    if (state.shake > 0.2) {
+      ctx.translate(rand(-state.shake, state.shake), rand(-state.shake, state.shake));
+    }
+
+    // 1. Pre-rendered Cryogenic Vault Backdrop
+    ctx.drawImage(backdropCanvas, 0, 0, width, height);
+
+    // 2. Under-floor slow-spinning cryogenic turbine blades
+    drawUnderTurbine();
+
+    // 3. Drifting cryogenic vapor plumes behind the rings
+    drawMist();
+
+    // 4. Live sightline ray from active centrifuge nozzle to predicted collector bay
+    const prediction = state.activeOre ? predictShot(state.drumAngle, state.activeOre.type) : null;
+    if (prediction) {
+      drawSightline(state.drumAngle, state.activeOre.type, prediction);
+    }
+
+    // 5. Outer Collector Ring (deep-yield super-cryo bays)
+    drawCollectorRing(state.outerRing, S * GEO.outerIn, S * GEO.outerOut, GEO.outerBaySpan, true, prediction);
+
+    // 6. Inner Collector Ring (player-controlled sorting bays)
+    drawCollectorRing(state.innerRing, S * GEO.innerIn, S * GEO.innerOut, GEO.innerBaySpan, false, prediction);
+
+    // 7. Central Centrifuge (drum, mixed tumbling ores, stator fins, nozzle, coolant arc)
+    drawCentrifuge();
+
+    // 8. Ejected Ore Projectiles & Trails
+    drawProjectiles();
+
+    // 9. Shockwaves & Particles
+    drawShockwaves();
+    drawParticles();
+
+    // 10. Floating ice-crystal dust motes
+    drawDust();
+
+    // 11. Floating score/status callouts
+    drawPopups();
+
+    // 12. Subtle screen flash pulse on Flush / Deep Lock / Slag Jam
+    if (state.flashOverlay > 0.01) {
+      ctx.fillStyle = `rgba(${state.flashColor}, ${state.flashOverlay.toFixed(3)})`;
+      ctx.fillRect(-20, -20, width + 40, height + 40);
+    }
+
+    // 13. Frosty red edge vignette when timer <= 10s
+    if (state.mode === 'playing' && state.timeLeft <= 10 && state.timeLeft > 0) {
+      const pulse = 0.08 + 0.06 * Math.sin(state.time * 8);
+      const vg = ctx.createRadialGradient(cx, cy, S * 0.72, cx, cy, Math.max(width, height) * 0.65);
+      vg.addColorStop(0, 'rgba(255, 50, 75, 0)');
+      vg.addColorStop(1, `rgba(255, 50, 75, ${pulse.toFixed(3)})`);
+      ctx.fillStyle = vg;
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    ctx.restore();
+  }
+
+  function drawUnderTurbine() {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(state.turbineAngle);
+
+    ctx.beginPath();
+    ctx.arc(0, 0, S * 0.96, 0, TAU);
+    ctx.clip();
+
+    const bladeCount = 12;
+    for (let i = 0; i < bladeCount; i++) {
+      ctx.save();
+      ctx.rotate((i * TAU) / bladeCount);
+      const grad = ctx.createLinearGradient(0, -14, S * 0.96, 22);
+      grad.addColorStop(0, 'rgba(26, 62, 84, 0.24)');
+      grad.addColorStop(0.55, 'rgba(18, 48, 66, 0.16)');
+      grad.addColorStop(1, 'rgba(56, 200, 240, 0.05)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(S * 0.25, -10);
+      ctx.lineTo(S * 0.98, -28);
+      ctx.lineTo(S * 0.98, 12);
+      ctx.lineTo(S * 0.25, 16);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Cross-beam shadow under glass pit
+    ctx.strokeStyle = 'rgba(4, 14, 22, 0.35)';
+    ctx.lineWidth = S * 0.05;
+    for (let i = 0; i < 3; i++) {
+      const a = (i * TAU) / 3;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * S * 0.36, Math.sin(a) * S * 0.36);
+      ctx.lineTo(Math.cos(a) * S * 1.0, Math.sin(a) * S * 1.0);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawMist() {
+    for (let i = 0; i < state.mist.length; i++) {
+      const m = state.mist[i];
+      const t = m.life / m.maxLife;
+      const env = Math.sin(t * Math.PI);
+      const a = m.alpha * env;
+      if (a <= 0.002) continue;
+      const g = ctx.createRadialGradient(m.x, m.y, 4, m.x, m.y, m.r);
+      g.addColorStop(0, `rgba(150, 232, 255, ${a.toFixed(3)})`);
+      g.addColorStop(0.55, `rgba(80, 182, 218, ${(a * 0.45).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(20, 60, 88, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, m.r, 0, TAU);
+      ctx.fill();
+    }
+  }
+
+  function drawSightline(angle, oreType, prediction) {
+    const startR = S * GEO.drumOuter + 6;
+    const endR = prediction.r;
+    const def = ORES[oreType];
+
+    const isGoodDeep = prediction.status === 'deep-match' || prediction.status === 'deep-wild';
+    const isGoodInner = prediction.status === 'match' || prediction.status === 'wild';
+    const isVent = prediction.status === 'vent';
+    const isBad = prediction.status === 'slag-hit' || prediction.status === 'wrong';
+
+    let stroke = def.color;
+    let alpha = 0.32;
+    let lw = 2;
+
+    if (isGoodDeep) {
+      stroke = '#b9fff0';
+      alpha = 0.72;
+      lw = 3;
+    } else if (isGoodInner) {
+      stroke = def.color;
+      alpha = 0.62;
+      lw = 2.6;
+    } else if (isVent) {
+      stroke = '#b9fff0';
+      alpha = 0.66;
+      lw = 2.4;
+    } else if (isBad) {
+      stroke = '#ff5a4a';
+      alpha = 0.42;
+      lw = 1.8;
+    }
+
+    ctx.save();
+    ctx.strokeStyle = stroke;
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = lw;
+    ctx.setLineDash(isGoodDeep || isGoodInner ? [10, 7] : [6, 9]);
+    ctx.lineDashOffset = -state.time * 75;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(angle) * startR, cy + Math.sin(angle) * startR);
+    ctx.lineTo(cx + Math.cos(angle) * endR, cy + Math.sin(angle) * endR);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Small crisp target diamond at impact point
+    const tx = cx + Math.cos(angle) * endR;
+    const ty = cy + Math.sin(angle) * endR;
+    ctx.translate(tx, ty);
+    ctx.rotate(angle);
+    ctx.globalAlpha = Math.min(1, alpha + 0.25);
+    ctx.fillStyle = stroke;
+    if (isGoodDeep || isGoodInner || isVent) {
+      const sz = isGoodDeep ? 7.5 : 5.5;
+      ctx.beginPath();
+      ctx.moveTo(sz, 0);
+      ctx.lineTo(0, sz * 0.7);
+      ctx.lineTo(-sz, 0);
+      ctx.lineTo(0, -sz * 0.7);
+      ctx.closePath();
+      ctx.fill();
+
+      // Tiny pill callout at the wall when venting slag or deep-locking
+      if (state.mode === 'playing' && (isGoodDeep || isVent)) {
+        ctx.rotate(-angle);
+        ctx.font = '800 9.5px "Segoe UI", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#b9fff0';
+        ctx.fillText(isVent ? 'VENT' : '2.5×', 0, -14);
+      }
+    } else {
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.2, 0, TAU);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function drawCollectorRing(ring, rIn, rOut, baySpan, isOuter, prediction) {
+    const rMid = (rIn + rOut) * 0.5;
+    const half = baySpan * 0.5;
+    const ringName = isOuter ? 'outer' : 'inner';
+
+    for (let i = 0; i < 3; i++) {
+      const type = ring.bays[i];
+      const def = ORES[type];
+      const center = ring.angle + (i * TAU) / 3;
+      const a0 = center - half;
+      const a1 = center + half;
+      const flash = ring.flash[i];
+      const pulse = ring.pulse[i] * (isOuter ? 6 : 5);
+      const isTargeted = prediction && prediction.targetRing === ringName && prediction.bayIndex === i;
+      const isTargetGood = isTargeted && (
+        prediction.status === 'match' ||
+        prediction.status === 'wild' ||
+        prediction.status === 'deep-match' ||
+        prediction.status === 'deep-wild'
+      );
+
+      const ri = rIn - pulse * 0.35;
+      const ro = rOut + pulse * 0.65;
+
+      ctx.save();
+
+      // Outer luminous aura when targeted or flashing
+      if (isTargetGood || flash > 0.08) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, rMid, a0 - 0.02, a1 + 0.02);
+        ctx.strokeStyle = def.color;
+        ctx.globalAlpha = Math.max(isTargetGood ? 0.34 : 0, flash * 0.55);
+        ctx.lineWidth = (ro - ri) + 16;
+        ctx.lineCap = 'butt';
+        ctx.stroke();
+      } else if (flash < -0.08) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, rMid, a0 - 0.02, a1 + 0.02);
+        ctx.strokeStyle = '#ff4c3b';
+        ctx.globalAlpha = Math.abs(flash) * 0.55;
+        ctx.lineWidth = (ro - ri) + 14;
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+
+      // Dark recessed armored collector trough
+      ctx.beginPath();
+      ctx.arc(cx, cy, ro, a0, a1);
+      ctx.arc(cx, cy, ri, a1, a0, true);
+      ctx.closePath();
+
+      const bayGrad = ctx.createRadialGradient(cx, cy, ri, cx, cy, ro);
+      if (flash < -0.1) {
+        bayGrad.addColorStop(0, '#5a1e24');
+        bayGrad.addColorStop(1, '#261116');
+      } else if (isOuter) {
+        bayGrad.addColorStop(0, '#102635');
+        bayGrad.addColorStop(0.55, '#0b1e2c');
+        bayGrad.addColorStop(1, '#193548');
+      } else {
+        bayGrad.addColorStop(0, '#132d3f');
+        bayGrad.addColorStop(0.6, '#0d2231');
+        bayGrad.addColorStop(1, '#1a3b50');
+      }
+      ctx.fillStyle = bayGrad;
+      ctx.fill();
+
+      // Colored translucent magnetic capture lining
+      ctx.beginPath();
+      ctx.arc(cx, cy, ro - 4, a0 + 0.015, a1 - 0.015);
+      ctx.arc(cx, cy, ri + 4, a1 - 0.015, a0 + 0.015, true);
+      ctx.closePath();
+      const fillAlpha = isTargetGood ? 0.36 : 0.16 + Math.max(0, flash) * 0.45;
+      ctx.fillStyle = flash < -0.1 ? 'rgba(255, 76, 59, 0.32)' : def.color;
+      ctx.globalAlpha = fillAlpha;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      // Metallic rim outline
+      ctx.beginPath();
+      ctx.arc(cx, cy, ro, a0, a1);
+      ctx.arc(cx, cy, ri, a1, a0, true);
+      ctx.closePath();
+      ctx.lineWidth = isTargetGood ? 2.6 : 1.6;
+      ctx.strokeStyle = flash < -0.1 ? '#ff6a5b' : isTargetGood ? def.core : def.color;
+      ctx.globalAlpha = isTargetGood ? 0.98 : isOuter ? 0.68 : 0.8;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+
+      // Bright inner intake magnetic rail (facing centrifuge)
+      ctx.beginPath();
+      ctx.arc(cx, cy, ri + 2.5, a0 + 0.03, a1 - 0.03);
+      ctx.strokeStyle = flash < -0.1 ? '#ff5f4f' : isTargetGood ? '#ffffff' : def.color;
+      ctx.lineWidth = isOuter ? 4 : 3.5;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      // Double stripe highlight on Outer Super-Cryo Vault bays
+      if (isOuter) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, ro - 4.5, a0 + 0.05, a1 - 0.05);
+        ctx.strokeStyle = def.color;
+        ctx.globalAlpha = isTargetGood ? 0.95 : 0.42;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([10, 6]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+      }
+
+      // Armored end-cap flanges with rivets
+      [a0, a1].forEach((ea) => {
+        const bx = cx + Math.cos(ea) * rMid;
+        const by = cy + Math.sin(ea) * rMid;
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(ea);
+        ctx.fillStyle = '#24465c';
+        ctx.strokeStyle = 'rgba(185, 238, 255, 0.48)';
+        ctx.lineWidth = 1;
+        const len = (ro - ri) + 3;
+        ctx.fillRect(-len * 0.5, -3.5, len, 7);
+        ctx.strokeRect(-len * 0.5, -3.5, len, 7);
+        ctx.restore();
+      });
+
+      // Center bay icon emblem (shape-coded for instant colorblind-friendly recognition)
+      const ex = cx + Math.cos(center) * rMid;
+      const ey = cy + Math.sin(center) * rMid;
+      drawOreShape(ctx, ex, ey, Math.max(6.5, (ro - ri) * 0.24), type, center + Math.PI / 2, true);
+
+      // Flush-lit indicator notch on inner ring bays
+      if (!isOuter && state.flushPips[i]) {
+        const px = cx + Math.cos(center) * (ro - 3);
+        const py = cy + Math.sin(center) * (ro - 3);
+        ctx.beginPath();
+        ctx.arc(px, py, 3.8, 0, TAU);
+        ctx.fillStyle = '#ffffff';
+        ctx.shadowColor = def.color;
+        ctx.shadowBlur = 10;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+      }
+
+      // Subtle inward magnetic chevron when bay is aligned with active ore
+      if (isTargetGood) {
+        const cxv = cx + Math.cos(center) * (ri - 10);
+        const cyv = cy + Math.sin(center) * (ri - 10);
+        ctx.save();
+        ctx.translate(cxv, cyv);
+        ctx.rotate(center);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(4, -5);
+        ctx.lineTo(-2, 0);
+        ctx.lineTo(4, 5);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
+    // Subtle rotation handle arrow on Inner Ring so player immediately sees which ring they steer
+    if (!isOuter && state.mode === 'playing') {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(185, 240, 255, 0.28)';
+      ctx.lineWidth = 1.5;
+      for (let i = 0; i < 3; i++) {
+        const gapA = ring.angle + (i * TAU) / 3 + TAU / 6;
+        const gx = cx + Math.cos(gapA) * rMid;
+        const gy = cy + Math.sin(gapA) * rMid;
+        ctx.beginPath();
+        ctx.arc(gx, gy, 2.2, 0, TAU);
+        ctx.fillStyle = 'rgba(185, 240, 255, 0.35)';
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawCentrifuge() {
+    const rIn = S * GEO.drumInner;
+    const rOut = S * GEO.drumOuter;
+    const recoil = state.drumRecoil * 6;
+
+    ctx.save();
+    // Subtle recoil push opposite extraction nozzle
+    ctx.translate(
+      cx - Math.cos(state.drumAngle) * recoil,
+      cy - Math.sin(state.drumAngle) * recoil
+    );
+
+    // Outer ambient glow beneath drum
+    const drumGlow = ctx.createRadialGradient(0, 0, rIn * 0.7, 0, 0, rOut * 1.24);
+    drumGlow.addColorStop(0, 'rgba(56, 232, 255, 0.16)');
+    drumGlow.addColorStop(0.65, state.braking ? 'rgba(130, 240, 255, 0.28)' : 'rgba(56, 232, 255, 0.12)');
+    drumGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = drumGlow;
+    ctx.beginPath();
+    ctx.arc(0, 0, rOut * 1.24, 0, TAU);
+    ctx.fill();
+
+    // Drum interior frosted chamber
+    const floorGrad = ctx.createRadialGradient(-rIn * 0.2, -rIn * 0.24, rIn * 0.08, 0, 0, rIn);
+    floorGrad.addColorStop(0, '#14384e');
+    floorGrad.addColorStop(0.58, '#0b2232');
+    floorGrad.addColorStop(1, '#061520');
+    ctx.beginPath();
+    ctx.arc(0, 0, rIn, 0, TAU);
+    ctx.fillStyle = floorGrad;
+    ctx.fill();
+
+    // Rotating internal stator fins & cryo swirl vortex
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, rIn, 0, TAU);
+    ctx.clip();
+    ctx.rotate(state.drumAngle);
+
+    // Spiral cryo flow lines
+    for (let i = 0; i < 6; i++) {
+      ctx.save();
+      ctx.rotate((i * TAU) / 6);
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(56, 232, 255, 0.18)' : 'rgba(185, 255, 240, 0.1)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(rIn * 0.16, 0);
+      ctx.quadraticCurveTo(rIn * 0.56, rIn * 0.26, rIn * 0.96, rIn * 0.06);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Center hub rotor nut
+    const hubG = ctx.createRadialGradient(-4, -4, 2, 0, 0, rIn * 0.22);
+    hubG.addColorStop(0, '#2a566f');
+    hubG.addColorStop(1, '#0d2636');
+    ctx.beginPath();
+    ctx.arc(0, 0, rIn * 0.2, 0, TAU);
+    ctx.fillStyle = hubG;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(140, 230, 255, 0.45)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // 3 spinning hub marks
+    for (let i = 0; i < 3; i++) {
+      const a = (i * TAU) / 3;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * rIn * 0.11, Math.sin(a) * rIn * 0.11, 2.6, 0, TAU);
+      ctx.fillStyle = state.braking ? '#b9fff0' : '#38e8ff';
+      ctx.fill();
+    }
+
+    ctx.restore();
+
+    // Draw mixed tumbling ores inside the centrifuge drum
+    const oreSize = Math.max(8, S * 0.056);
+    for (let i = 0; i < state.tumblers.length; i++) {
+      const o = state.tumblers[i];
+      drawOreShape(ctx, o.x, o.y, oreSize * o.size, o.type, o.rot, false);
+    }
+
+    // Curved frosted-glass dome specular highlight
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, rIn - 2, 0, TAU);
+    ctx.clip();
+    const spec = ctx.createRadialGradient(-rIn * 0.35, -rIn * 0.38, 4, -rIn * 0.2, -rIn * 0.25, rIn * 1.15);
+    spec.addColorStop(0, 'rgba(215, 248, 255, 0.14)');
+    spec.addColorStop(0.32, 'rgba(120, 220, 255, 0.04)');
+    spec.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = spec;
+    ctx.fillRect(-rIn, -rIn, rIn * 2, rIn * 2);
+
+    ctx.strokeStyle = 'rgba(220, 250, 255, 0.22)';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, 0, rIn * 0.86, Math.PI * 1.12, Math.PI * 1.44);
+    ctx.stroke();
+    ctx.restore();
+
+    // Armored titanium centrifuge bezel ring
+    ctx.beginPath();
+    ctx.arc(0, 0, rOut, 0, TAU);
+    ctx.arc(0, 0, rIn, 0, TAU, true);
+    ctx.closePath();
+    const bezelG = ctx.createRadialGradient(0, 0, rIn, 0, 0, rOut);
+    bezelG.addColorStop(0, '#0f2838');
+    bezelG.addColorStop(0.42, '#21485f');
+    bezelG.addColorStop(0.82, '#143144');
+    bezelG.addColorStop(1, '#2b5d78');
+    ctx.fillStyle = bezelG;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, rOut, 0, TAU);
+    ctx.strokeStyle = state.braking ? 'rgba(185, 255, 240, 0.85)' : 'rgba(105, 220, 255, 0.55)';
+    ctx.lineWidth = state.braking ? 3 : 2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, rIn, 0, TAU);
+    ctx.strokeStyle = 'rgba(155, 232, 255, 0.45)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Embedded Cryo-Brake coolant reserve arc on the drum bezel
+    const coolSpan = TAU * 0.42 * state.coolant;
+    if (coolSpan > 0.02) {
+      ctx.beginPath();
+      ctx.arc(
+        0,
+        0,
+        (rIn + rOut) * 0.5,
+        state.drumAngle + Math.PI - coolSpan * 0.5,
+        state.drumAngle + Math.PI + coolSpan * 0.5
+      );
+      ctx.strokeStyle = state.braking ? '#b9fff0' : 'rgba(56, 232, 255, 0.5)';
+      ctx.lineWidth = 4.2;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    // Rotating bezel clamp bolts
+    for (let i = 0; i < 8; i++) {
+      const a = state.drumAngle + (i * TAU) / 8;
+      if (i === 0) continue; // reserve 0 for extraction nozzle
+      const bx = Math.cos(a) * ((rIn + rOut) * 0.5);
+      const by = Math.sin(a) * ((rIn + rOut) * 0.5);
+      ctx.beginPath();
+      ctx.arc(bx, by, 2.8, 0, TAU);
+      ctx.fillStyle = '#071722';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(175, 238, 255, 0.48)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Extraction Lock Nozzle (active launch gate on rotating rim)
+    ctx.save();
+    ctx.rotate(state.drumAngle);
+
+    const nozR = (rIn + rOut) * 0.5;
+    const activeDef = state.activeOre ? ORES[state.activeOre.type] : ORES.cobalt;
+
+    // Nozzle cradle housing
+    ctx.fillStyle = '#143347';
+    ctx.strokeStyle = activeDef.color;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.roundRect(rIn - 6, -18, (rOut - rIn) + 18, 36, 9);
+    ctx.fill();
+    ctx.stroke();
+
+    // Auto-eject progress gauge arc around the rim
+    if (state.mode === 'playing' && state.activeOre) {
+      const prog = clamp(state.ejectTimer / state.ejectInterval, 0, 1);
+      ctx.beginPath();
+      ctx.arc(0, 0, rOut + 6, -prog * 0.55, prog * 0.55);
+      ctx.strokeStyle = prog > 0.78 ? '#ff8b78' : activeDef.color;
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    // Highlighted queued ore crystal locked inside the nozzle
+    if (state.activeOre) {
+      const scalePop = lerp(0.55, 1.15, state.activeOre.loadAnim);
+      ctx.save();
+      ctx.shadowColor = activeDef.color;
+      ctx.shadowBlur = 16;
+      drawOreShape(ctx, nozR + 2, 0, oreSize * 1.1 * scalePop, state.activeOre.type, state.activeOre.rot, false);
+      ctx.restore();
+    }
+
+    // Forward muzzle chevron
+    ctx.strokeStyle = activeDef.core;
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(rOut + 12, -6);
+    ctx.lineTo(rOut + 18, 0);
+    ctx.lineTo(rOut + 12, 6);
+    ctx.stroke();
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawOreShape(c, x, y, r, type, rot = 0, emblemMode = false) {
+    const def = ORES[type];
+    c.save();
+    c.translate(x, y);
+    c.rotate(rot);
+
+    c.beginPath();
+    if (type === 'cobalt') {
+      // Hexagonal cryo prism
+      for (let i = 0; i < 6; i++) {
+        const a = (i * TAU) / 6;
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r;
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+      }
+      c.closePath();
+    } else if (type === 'amber') {
+      // Faceted tall diamond
+      c.moveTo(0, -r * 1.18);
+      c.lineTo(r * 0.88, 0);
+      c.lineTo(0, r * 1.18);
+      c.lineTo(-r * 0.88, 0);
+      c.closePath();
+    } else if (type === 'rose') {
+      // Cut crystal triangle
+      for (let i = 0; i < 3; i++) {
+        const a = -Math.PI / 2 + (i * TAU) / 3;
+        const px = Math.cos(a) * r * 1.18;
+        const py = Math.sin(a) * r * 1.18;
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+      }
+      c.closePath();
+    } else if (type === 'prism') {
+      // 4-point iridescent wildcard star
+      const spikes = 4;
+      for (let i = 0; i < spikes * 2; i++) {
+        const a = (i * Math.PI) / spikes;
+        const rad = i % 2 === 0 ? r * 1.22 : r * 0.48;
+        const px = Math.cos(a) * rad;
+        const py = Math.sin(a) * rad;
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+      }
+      c.closePath();
+    } else {
+      // Jagged unstable slag shard
+      const pts = 7;
+      for (let i = 0; i < pts; i++) {
+        const a = (i * TAU) / pts;
+        const rad = i % 2 === 0 ? r * 1.12 : r * 0.72;
+        const px = Math.cos(a) * rad;
+        const py = Math.sin(a) * rad;
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+      }
+      c.closePath();
+    }
+
+    if (emblemMode) {
+      c.fillStyle = def.color;
+      c.globalAlpha = 0.88;
+      c.fill();
+      c.globalAlpha = 1;
+      c.strokeStyle = def.core;
+      c.lineWidth = 1.2;
+      c.stroke();
+    } else {
+      const grad = c.createRadialGradient(-r * 0.28, -r * 0.28, r * 0.1, 0, 0, r * 1.2);
+      if (type === 'slag') {
+        grad.addColorStop(0, '#50343a');
+        grad.addColorStop(0.65, '#251c22');
+        grad.addColorStop(1, '#150f14');
+      } else {
+        grad.addColorStop(0, def.core);
+        grad.addColorStop(0.45, def.color);
+        grad.addColorStop(1, def.dark);
+      }
+      c.fillStyle = grad;
+      c.fill();
+      c.strokeStyle = type === 'slag' ? '#ff4c3b' : def.core;
+      c.lineWidth = type === 'slag' ? 1.8 : 1.15;
+      c.stroke();
+
+      // Inner crystal facet glint or slag magma crack
+      if (type === 'slag') {
+        c.strokeStyle = 'rgba(255, 110, 82, 0.85)';
+        c.lineWidth = 1.3;
+        c.beginPath();
+        c.moveTo(-r * 0.45, -r * 0.2);
+        c.lineTo(0, r * 0.1);
+        c.lineTo(r * 0.4, -r * 0.28);
+        c.moveTo(0, r * 0.1);
+        c.lineTo(r * 0.12, r * 0.48);
+        c.stroke();
+      } else {
+        c.fillStyle = 'rgba(255, 255, 255, 0.52)';
+        c.beginPath();
+        c.arc(-r * 0.22, -r * 0.22, r * 0.22, 0, TAU);
+        c.fill();
+      }
+    }
+
+    c.restore();
+  }
+
+  function drawProjectiles() {
+    const oreR = Math.max(8.5, S * 0.06);
+    for (let i = 0; i < state.projectiles.length; i++) {
+      const p = state.projectiles[i];
+      const def = ORES[p.type];
+      const x = cx + Math.cos(p.angle) * p.r;
+      const y = cy + Math.sin(p.angle) * p.r;
+
+      // Glowing radial streak trail
+      if (p.trail.length > 1) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        for (let t = 1; t < p.trail.length; t++) {
+          const frac = t / p.trail.length;
+          ctx.strokeStyle = def.color;
+          ctx.globalAlpha = frac * 0.55;
+          ctx.lineWidth = oreR * 1.1 * frac;
+          ctx.beginPath();
+          ctx.moveTo(p.trail[t - 1].x, p.trail[t - 1].y);
+          ctx.lineTo(p.trail[t].x, p.trail[t].y);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      ctx.save();
+      ctx.shadowColor = def.color;
+      ctx.shadowBlur = 18;
+      drawOreShape(ctx, x, y, oreR * p.size, p.type, p.rot, false);
+      ctx.restore();
+    }
+  }
+
+  function drawShockwaves() {
+    for (let i = 0; i < state.shockwaves.length; i++) {
+      const sw = state.shockwaves[i];
+      const a = 1 - sw.life / sw.maxLife;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(sw.x, sw.y, sw.r, 0, TAU);
+      ctx.strokeStyle = sw.color;
+      ctx.globalAlpha = a * 0.72;
+      ctx.lineWidth = sw.lw * a;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawParticles() {
+    for (let i = 0; i < state.particles.length; i++) {
+      const p = state.particles[i];
+      const a = 1 - p.life / p.maxLife;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = p.color;
+      if (p.shard) {
+        ctx.beginPath();
+        ctx.moveTo(0, -p.r * 1.4);
+        ctx.lineTo(p.r * 0.8, 0);
+        ctx.lineTo(0, p.r * 1.4);
+        ctx.lineTo(-p.r * 0.8, 0);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(0, 0, p.r * a + 0.5, 0, TAU);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawDust() {
+    ctx.save();
+    for (let i = 0; i < state.dust.length; i++) {
+      const d = state.dust[i];
+      const twinkle = 0.65 + 0.35 * Math.sin(state.time * 2.2 + d.phase);
+      ctx.fillStyle = `rgba(195, 244, 255, ${(d.a * twinkle).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.r, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawPopups() {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < state.popups.length; i++) {
+      const pop = state.popups[i];
+      const t = pop.life / pop.maxLife;
+      const a = t < 0.2 ? t / 0.2 : 1 - (t - 0.2) / 0.8;
+      const popScale = t < 0.14 ? lerp(0.6, 1.08, t / 0.14) : lerp(1.08, 1.0, Math.min(1, (t - 0.14) / 0.2));
+      ctx.save();
+      ctx.translate(pop.x, pop.y);
+      ctx.scale(pop.scale * popScale, pop.scale * popScale);
+      ctx.globalAlpha = Math.max(0, a);
+
+      ctx.font = '800 16px "Cascadia Code", "Consolas", ui-monospace, monospace';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(4, 14, 22, 0.88)';
+      ctx.strokeText(pop.text, 0, 0);
+      ctx.fillStyle = pop.color;
+      ctx.fillText(pop.text, 0, 0);
+
+      if (pop.sub) {
+        ctx.font = '700 11px "Segoe UI", sans-serif';
+        ctx.strokeText(pop.sub, 0, 17);
+        ctx.fillStyle = '#e7fbff';
+        ctx.fillText(pop.sub, 0, 17);
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // ============================================================================
+  // Input Handling
+  // ============================================================================
+  function updatePointerAngle(clientX, clientY) {
+    const dx = clientX - cx;
+    const dy = clientY - cy;
+    if (dx * dx + dy * dy > 36) {
+      state.pointerAngle = normalizeAngle(Math.atan2(dy, dx));
+      state.inputMode = 'mouse';
+    }
+  }
+
+  canvas.addEventListener('pointermove', (e) => {
+    updatePointerAngle(e.clientX, e.clientY);
+  });
+
+  canvas.addEventListener('pointerdown', (e) => {
+    sound.unlock();
+    updatePointerAngle(e.clientX, e.clientY);
+    if (state.mode !== 'playing') return;
+    if (e.button === 2) {
+      state.keys.brake = true;
+    } else {
+      ejectActiveOre(true);
+    }
+  });
+
+  window.addEventListener('pointerup', (e) => {
+    if (e.button === 2) {
+      state.keys.brake = false;
+    }
+  });
+
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  window.addEventListener('keydown', (e) => {
+    const code = e.code;
+    if (code === 'Space' || code === 'ArrowLeft' || code === 'ArrowRight') {
+      e.preventDefault();
+    }
+    sound.unlock();
+
+    if (code === 'KeyM') {
+      toggleMute();
+      return;
+    }
+    if (code === 'KeyR') {
+      startGame();
+      return;
+    }
+
+    if (state.mode === 'title' && (code === 'Space' || code === 'Enter')) {
+      startGame();
+      return;
+    }
+    if (state.mode === 'ended' && (code === 'Space' || code === 'Enter')) {
+      startGame();
+      return;
+    }
+
+    if (code === 'ArrowLeft' || code === 'KeyA') state.keys.left = true;
+    if (code === 'ArrowRight' || code === 'KeyD') state.keys.right = true;
+    if (code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyS' || code === 'ArrowDown') {
+      state.keys.brake = true;
+    }
+    if (code === 'Space' && !e.repeat && state.mode === 'playing') {
+      ejectActiveOre(true);
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    const code = e.code;
+    if (code === 'ArrowLeft' || code === 'KeyA') state.keys.left = false;
+    if (code === 'ArrowRight' || code === 'KeyD') state.keys.right = false;
+    if (code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyS' || code === 'ArrowDown') {
+      state.keys.brake = false;
+    }
+  });
+
+  function toggleMute() {
+    const next = !sound.muted;
+    sound.setMuted(next);
+    ui.iconSoundOn.classList.toggle('hidden', next);
+    ui.iconSoundOff.classList.toggle('hidden', !next);
+  }
+
+  ui.muteBtn.addEventListener('click', () => {
+    sound.unlock();
+    toggleMute();
+  });
+
+  ui.restartBtn.addEventListener('click', () => {
+    startGame();
+  });
+
+  ui.startBtn.addEventListener('click', () => {
+    startGame();
+  });
+
+  ui.playAgainBtn.addEventListener('click', () => {
+    startGame();
+  });
+
+  window.addEventListener('resize', () => {
+    computeLayout();
+  });
+
+  // ============================================================================
+  // Main Loop
+  // ============================================================================
+  let lastTime = performance.now();
+
+  function frame(now) {
+    const dt = clamp((now - lastTime) / 1000, 0, 0.05);
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  // Initialize & Launch
+  computeLayout();
+  initAtmosphere();
+  seedTumblers();
+  updateHud();
+  requestAnimationFrame(frame);
+})();

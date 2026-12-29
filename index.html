@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>CRYO CENTRIFUGE</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="gameCanvas" aria-label="Cryo Centrifuge Game"></canvas>
+
+    <!-- Top HUD -->
+    <header class="hud" id="hud">
+      <div class="hud-group hud-left">
+        <div class="hud-card score-card">
+          <span class="hud-label">SCORE</span>
+          <span class="hud-value" id="scoreVal">0</span>
+        </div>
+        <div class="hud-card combo-card" id="comboCard">
+          <span class="hud-label">MULT</span>
+          <span class="hud-value combo-value" id="comboVal">×1</span>
+        </div>
+        <div class="hud-card best-card">
+          <span class="hud-label">BEST</span>
+          <span class="hud-value best-value" id="bestVal">0</span>
+        </div>
+      </div>
+
+      <div class="hud-group hud-center">
+        <div class="hud-card timer-card" id="timerCard">
+          <span class="timer-dot" aria-hidden="true"></span>
+          <span class="hud-label">TIME</span>
+          <span class="hud-value timer-value" id="timerVal">75.0</span>
+        </div>
+      </div>
+
+      <div class="hud-group hud-right">
+        <div class="hud-card flush-card" title="Fill all 3 inner bays for a Cryo Flush bonus">
+          <span class="hud-label">FLUSH</span>
+          <div class="flush-pips" id="flushPips">
+            <span class="pip pip-cyan" id="pip-0"></span>
+            <span class="pip pip-amber" id="pip-1"></span>
+            <span class="pip pip-rose" id="pip-2"></span>
+          </div>
+        </div>
+        <button class="hud-btn icon-btn" id="muteBtn" type="button" title="Mute / Unmute (M)" aria-label="Toggle Sound">
+          <svg id="iconSoundOn" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          </svg>
+          <svg id="iconSoundOff" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <line x1="23" y1="9" x2="17" y2="15"></line>
+            <line x1="17" y1="9" x2="23" y2="15"></line>
+          </svg>
+        </button>
+        <button class="hud-btn restart-btn" id="restartBtn" type="button" title="Restart (R)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+            <polyline points="3 3 3 8 8 8"></polyline>
+          </svg>
+          <span>RESTART</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Bottom Legend Pills -->
+    <footer class="bottom-bar" id="bottomBar">
+      <div class="pill"><kbd>MOUSE</kbd> / <kbd>A</kbd><kbd>D</kbd> Rotate Ring</div>
+      <div class="pill"><kbd>CLICK</kbd> / <kbd>SPACE</kbd> Eject Ore</div>
+      <div class="pill"><kbd>SHIFT</kbd> / <kbd>RMB</kbd> Cryo-Brake</div>
+      <div class="pill pill-accent">Thread Gaps → <strong>Outer Ring 2.5×</strong></div>
+    </footer>
+
+    <!-- Title Overlay -->
+    <section class="overlay" id="titleOverlay">
+      <div class="overlay-card title-card">
+        <div class="eyebrow">SUB-ZERO ORE SEPARATOR // MK-IV</div>
+        <h1 class="title">CRYO<br /><span>CENTRIFUGE</span></h1>
+        <p class="subtitle">
+          Spin-sort mixed ores from the central drum into matching collector bays.
+          Thread the inner gaps for <strong>Deep Lock</strong> outer ring bonuses — vent jagged slag out the perimeter.
+        </p>
+        <div class="ore-key">
+          <span class="ore-chip chip-cyan"><i></i>Cobalt</span>
+          <span class="ore-chip chip-amber"><i></i>Amber</span>
+          <span class="ore-chip chip-rose"><i></i>Rose</span>
+          <span class="ore-chip chip-prism"><i></i>Prism Wild</span>
+          <span class="ore-chip chip-slag"><i></i>Slag → Vent</span>
+        </div>
+        <button class="primary-btn" id="startBtn" type="button">
+          <span>IGNITE ROTOR</span>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+            <polygon points="6 4 20 12 6 20 6 4"></polygon>
+          </svg>
+        </button>
+        <div class="overlay-hint">Press <kbd>SPACE</kbd> or <kbd>ENTER</kbd> to start</div>
+      </div>
+    </section>
+
+    <!-- Game Over Overlay -->
+    <section class="overlay hidden" id="endOverlay">
+      <div class="overlay-card end-card">
+        <div class="eyebrow" id="endEyebrow">CYCLE COMPLETE</div>
+        <h2 class="end-title" id="endScore">0</h2>
+        <div class="new-best-badge hidden" id="newBestBadge">NEW VAULT RECORD</div>
+        <div class="stats-grid">
+          <div class="stat">
+            <span class="stat-label">SORTED</span>
+            <span class="stat-val" id="statSorted">0</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">DEEP LOCKS</span>
+            <span class="stat-val accent-cyan" id="statDeep">0</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">FLUSHES</span>
+            <span class="stat-val accent-mint" id="statFlushes">0</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">MAX MULT</span>
+            <span class="stat-val accent-amber" id="statMaxCombo">×1</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">ACCURACY</span>
+            <span class="stat-val" id="statAcc">100%</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">SLAG VENTED</span>
+            <span class="stat-val accent-rose" id="statVented">0</span>
+          </div>
+        </div>
+        <button class="primary-btn" id="playAgainBtn" type="button">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+            <polyline points="3 3 3 8 8 8"></polyline>
+          </svg>
+          <span>RUN AGAIN</span>
+        </button>
+        <div class="overlay-hint">Press <kbd>SPACE</kbd> or <kbd>R</kbd> to restart</div>
+      </div>
+    </section>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
