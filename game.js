@@ -2159,21 +2159,28 @@
       ctx.translate(fr.x, fr.y);
 
       if (fr.phase === 'dormant') {
-        // Faint safe outline while recharging
+        // Faint safe interval outline + numeric countdown
+        const rem = Math.max(0, fr.dormantDur - fr.phaseTimer);
         ctx.setLineDash([4, 8]);
-        ctx.strokeStyle = 'rgba(130, 210, 235, 0.18)';
+        ctx.strokeStyle = 'rgba(130, 210, 235, 0.24)';
         ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.arc(0, 0, fr.r * 0.86, 0, TAU);
         ctx.stroke();
         ctx.setLineDash([]);
+        ctx.font = '700 8px "Cascadia Code", "Consolas", ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'rgba(155, 224, 245, 0.45)';
+        ctx.fillText(rem.toFixed(1), 0, 0);
         ctx.restore();
         continue;
       }
 
       if (fr.phase === 'warning') {
-        // Pulsing warning telegraph with countdown arc before activation
+        // Pulsing warning telegraph with countdown arc + seconds before activation
         const prog = clamp(fr.phaseTimer / fr.warningDur, 0, 1);
+        const rem = Math.max(0, fr.warningDur - fr.phaseTimer);
         const blink = 0.5 + 0.5 * Math.sin(state.time * 16);
         ctx.strokeStyle = `rgba(255, 181, 61, ${(0.35 + blink * 0.45).toFixed(3)})`;
         ctx.lineWidth = 2.0;
@@ -2193,7 +2200,7 @@
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = '#ffe29c';
-        ctx.fillText('!', 0, 0);
+        ctx.fillText(rem.toFixed(1), 0, 0);
         ctx.restore();
         continue;
       }
@@ -2235,11 +2242,25 @@
         ctx.stroke();
       }
 
-      // Central brittle impact core
+      // Central brittle impact core + remaining active countdown arc
+      const activeRem = Math.max(0, fr.activeDur - fr.phaseTimer);
+      const activeFrac = clamp(activeRem / fr.activeDur, 0, 1);
+      ctx.strokeStyle = fr.integrity === 1 ? 'rgba(255, 124, 110, 0.85)' : 'rgba(185, 240, 255, 0.65)';
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.arc(0, 0, fr.r * 0.82, -Math.PI / 2, -Math.PI / 2 + activeFrac * TAU);
+      ctx.stroke();
+
       ctx.fillStyle = fr.integrity === 1 ? '#ff7c6e' : '#ffffff';
       ctx.beginPath();
       ctx.arc(0, 0, fr.integrity === 1 ? 3.2 : 2.2, 0, TAU);
       ctx.fill();
+
+      ctx.font = '800 7.5px "Cascadia Code", "Consolas", ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = fr.integrity === 1 ? '#ffd0c8' : '#e6fbff';
+      ctx.fillText(activeRem.toFixed(1), 0, fr.r + 8);
 
       ctx.restore();
     }
