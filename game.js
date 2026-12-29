@@ -879,8 +879,9 @@
   function chooseNextOreType() {
     const progress = clamp(1 - state.timeLeft / ROUND_DURATION, 0, 1);
     const r = Math.random();
-    const slagChance = state.mode === 'playing' ? 0.1 + progress * 0.12 : 0.12;
-    const prismChance = 0.08;
+    const isL2 = state.level === 2;
+    const slagChance = state.mode === 'playing' ? (isL2 ? 0.16 : 0.1) + progress * 0.12 : 0.12;
+    const prismChance = isL2 ? 0.12 : 0.08;
 
     if (r < slagChance) return 'slag';
     if (r < slagChance + prismChance) return 'prism';
@@ -912,7 +913,8 @@
   function seedTumblers() {
     state.tumblers = [];
     // Ensure a nice balanced visible mix inside the drum right away
-    for (let i = 0; i < 4; i++) {
+    const baseSets = state.level === 2 ? 6 : 4;
+    for (let i = 0; i < baseSets; i++) {
       state.tumblers.push(createTumbler('cobalt'));
       state.tumblers.push(createTumbler('amber'));
       state.tumblers.push(createTumbler('rose'));
@@ -921,6 +923,10 @@
     state.tumblers.push(createTumbler('slag'));
     state.tumblers.push(createTumbler('prism'));
     state.tumblers.push(createTumbler(pickCoreType()));
+    if (state.level === 2) {
+      state.tumblers.push(createTumbler('slag'));
+      state.tumblers.push(createTumbler('prism'));
+    }
 
     // Shuffle slightly and pull first active ore into the extraction lock
     for (let i = state.tumblers.length - 1; i > 0; i--) {
@@ -1420,11 +1426,11 @@
         integrity: 2, // 2 hits to shatter during active phase
         flash: 0,
         shattered: false,
-        phase: 'dormant',
-        phaseTimer: i * 1.35,
-        dormantDur: state.level === 1 ? 4.2 : 3.0,
-        warningDur: state.level === 1 ? 2.4 : 1.8,
-        activeDur: state.level === 1 ? 3.4 : 4.5,
+        phase: state.level === 2 && i % 2 === 1 ? 'warning' : 'dormant',
+        phaseTimer: state.level === 2 ? i * 0.85 : i * 1.35,
+        dormantDur: state.level === 1 ? 4.2 : 2.1,
+        warningDur: state.level === 1 ? 2.4 : 1.25,
+        activeDur: state.level === 1 ? 3.4 : 5.4,
         spokes,
       });
     }
@@ -1711,7 +1717,7 @@
       if (state.mode === 'playing') {
         state.ejectInterval = state.level === 1
           ? clamp(4.4 - progress * 1.4, 3.0, 4.4)
-          : clamp(3.6 - progress * 1.4, 2.15, 3.6);
+          : clamp(3.1 - progress * 1.35, 1.75, 3.1);
         state.ejectTimer += dt * (wantBrake ? 0.4 : 1);
         if (state.ejectTimer >= state.ejectInterval) {
           ejectActiveOre(false);
