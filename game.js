@@ -727,13 +727,15 @@
   // ============================================================================
   function buildBumpers() {
     state.bumpers = [];
-    const outerCount = state.level === 2 ? 9 : 6;
-    const rOuter = S * 0.732; // channel between Inner & Outer collector rings
-    const halfOuter = S * (state.level === 2 ? 0.056 : 0.064);
-    const outerTilt = (state.level === 2 ? 38 : 34) * (Math.PI / 180);
+    // Level 1: 3 clean, wide angled bumpers for easy beginner rebounds
+    // Level 2: 9 outer bumpers + 6 inner micro-deflectors + 4 split-lane walls
+    const outerCount = state.level === 2 ? 9 : 3;
+    const rOuter = S * 0.732;
+    const halfOuter = S * (state.level === 2 ? 0.056 : 0.072);
+    const outerTilt = (state.level === 2 ? 38 : 30) * (Math.PI / 180);
 
     for (let i = 0; i < outerCount; i++) {
-      const a = (i * TAU) / outerCount + (state.level === 2 ? Math.PI / 9 : Math.PI / 6);
+      const a = (i * TAU) / outerCount + (state.level === 2 ? Math.PI / 9 : Math.PI / 3);
       const mx = cx + Math.cos(a) * rOuter;
       const my = cy + Math.sin(a) * rOuter;
       const tilt = i % 2 === 0 ? outerTilt : -outerTilt;
@@ -754,31 +756,33 @@
       });
     }
 
-    // Inner-channel micro-deflector array for complex indirect rebound paths
-    const innerCount = state.level === 2 ? 6 : 3;
-    const rInnerDef = S * 0.495;
-    const halfInner = S * 0.044;
-    const innerTilt = (46 * Math.PI) / 180;
-    for (let i = 0; i < innerCount; i++) {
-      const a = (i * TAU) / innerCount + Math.PI / innerCount;
-      const mx = cx + Math.cos(a) * rInnerDef;
-      const my = cy + Math.sin(a) * rInnerDef;
-      const tilt = i % 2 === 0 ? -innerTilt : innerTilt;
-      const segAng = a + Math.PI * 0.5 + tilt;
-      const dx = Math.cos(segAng) * halfInner;
-      const dy = Math.sin(segAng) * halfInner;
-      state.bumpers.push({
-        x1: mx - dx,
-        y1: my - dy,
-        x2: mx + dx,
-        y2: my + dy,
-        mx,
-        my,
-        nx: -Math.sin(segAng),
-        ny: Math.cos(segAng),
-        flash: 0,
-        isLaneWall: false,
-      });
+    // Inner-channel micro-deflector array (Level 2 only for complex multi-bounce paths)
+    if (state.level === 2) {
+      const innerCount = 6;
+      const rInnerDef = S * 0.495;
+      const halfInner = S * 0.044;
+      const innerTilt = (46 * Math.PI) / 180;
+      for (let i = 0; i < innerCount; i++) {
+        const a = (i * TAU) / innerCount + Math.PI / innerCount;
+        const mx = cx + Math.cos(a) * rInnerDef;
+        const my = cy + Math.sin(a) * rInnerDef;
+        const tilt = i % 2 === 0 ? -innerTilt : innerTilt;
+        const segAng = a + Math.PI * 0.5 + tilt;
+        const dx = Math.cos(segAng) * halfInner;
+        const dy = Math.sin(segAng) * halfInner;
+        state.bumpers.push({
+          x1: mx - dx,
+          y1: my - dy,
+          x2: mx + dx,
+          y2: my + dy,
+          mx,
+          my,
+          nx: -Math.sin(segAng),
+          ny: Math.cos(segAng),
+          flash: 0,
+          isLaneWall: false,
+        });
+      }
     }
 
     // Level 2: 2 split-lane divider rails creating Lane A (left) and Lane B (right)
@@ -1416,11 +1420,11 @@
         integrity: 2, // 2 hits to shatter during active phase
         flash: 0,
         shattered: false,
-        phase: i % 2 === 0 ? 'warning' : 'dormant',
-        phaseTimer: i * 1.15,
-        dormantDur: 3.0,
-        warningDur: 1.8,
-        activeDur: 4.5,
+        phase: 'dormant',
+        phaseTimer: i * 1.35,
+        dormantDur: state.level === 1 ? 4.2 : 3.0,
+        warningDur: state.level === 1 ? 2.4 : 1.8,
+        activeDur: state.level === 1 ? 3.4 : 4.5,
         spokes,
       });
     }
@@ -1705,7 +1709,9 @@
       state.activeOre.rot += dt * (state.activeOre.type === 'slag' ? 2.5 : 1.1);
 
       if (state.mode === 'playing') {
-        state.ejectInterval = clamp(3.6 - progress * 1.4, 2.15, 3.6);
+        state.ejectInterval = state.level === 1
+          ? clamp(4.4 - progress * 1.4, 3.0, 4.4)
+          : clamp(3.6 - progress * 1.4, 2.15, 3.6);
         state.ejectTimer += dt * (wantBrake ? 0.4 : 1);
         if (state.ejectTimer >= state.ejectInterval) {
           ejectActiveOre(false);
@@ -2064,6 +2070,28 @@
 
     // 11. Floating score/status callouts
     drawPopups();
+
+    // 11b. Gentle Level 1 tutorial hint (auto-hides after 3 sorted ores)
+    if (state.mode === 'playing' && state.level === 1 && state.sorted < 3 && state.activeOre) {
+      const hint = state.activeOre.type === 'slag'
+        ? 'TIP: Vent SLAG through the gaps'
+        : 'TIP: Aim matching bay · SPACE / CLICK to fire';
+      ctx.save();
+      ctx.font = '700 12px "Segoe UI", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const hy = cy + S * 1.09;
+      ctx.fillStyle = 'rgba(6, 18, 28, 0.72)';
+      ctx.beginPath();
+      ctx.roundRect(cx - 165, hy - 14, 330, 28, 14);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(56, 232, 255, 0.38)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = '#dff7ff';
+      ctx.fillText(hint, cx, hy + 0.5);
+      ctx.restore();
+    }
 
     // 12. Subtle screen flash pulse on Flush / Deep Lock / Slag Jam
     if (state.flashOverlay > 0.01) {
