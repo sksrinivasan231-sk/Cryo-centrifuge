@@ -311,6 +311,8 @@
     restartBtn: document.getElementById('restartBtn'),
     titleOverlay: document.getElementById('titleOverlay'),
     endOverlay: document.getElementById('endOverlay'),
+    selectLvl1Btn: document.getElementById('selectLvl1Btn'),
+    selectLvl2Btn: document.getElementById('selectLvl2Btn'),
     startBtn: document.getElementById('startBtn'),
     playAgainBtn: document.getElementById('playAgainBtn'),
     endScore: document.getElementById('endScore'),
@@ -451,17 +453,40 @@
     }
 
     // Outer octagonal bulkhead plating framing the centrifuge bay
-    drawOctagon(b, cx, cy, S * 1.24);
-    b.fillStyle = 'rgba(8, 22, 34, 0.52)';
-    b.fill();
-    b.lineWidth = 3;
-    b.strokeStyle = 'rgba(116, 210, 240, 0.16)';
-    b.stroke();
+    if (state.level === 2) {
+      // Larger Level 2 cryogenic vault with expanded double bulkhead & split-lane floor markings
+      drawOctagon(b, cx, cy, S * 1.38);
+      b.fillStyle = 'rgba(10, 26, 40, 0.56)';
+      b.fill();
+      b.lineWidth = 3.5;
+      b.strokeStyle = 'rgba(185, 255, 240, 0.24)';
+      b.stroke();
 
-    drawOctagon(b, cx, cy, S * 1.15);
-    b.lineWidth = 1.5;
-    b.strokeStyle = 'rgba(56, 232, 255, 0.08)';
-    b.stroke();
+      drawOctagon(b, cx, cy, S * 1.28);
+      b.lineWidth = 2;
+      b.strokeStyle = 'rgba(116, 210, 240, 0.16)';
+      b.stroke();
+
+      // Split-lane floor corridor tint (Lane A left / Lane B right)
+      b.save();
+      b.fillStyle = 'rgba(56, 232, 255, 0.045)';
+      b.fillRect(cx - S * 1.02, cy - S * 0.92, S * 0.94, S * 1.84);
+      b.fillStyle = 'rgba(185, 255, 240, 0.04)';
+      b.fillRect(cx + S * 0.08, cy - S * 0.92, S * 0.94, S * 1.84);
+      b.restore();
+    } else {
+      drawOctagon(b, cx, cy, S * 1.24);
+      b.fillStyle = 'rgba(8, 22, 34, 0.52)';
+      b.fill();
+      b.lineWidth = 3;
+      b.strokeStyle = 'rgba(116, 210, 240, 0.16)';
+      b.stroke();
+
+      drawOctagon(b, cx, cy, S * 1.15);
+      b.lineWidth = 1.5;
+      b.strokeStyle = 'rgba(56, 232, 255, 0.08)';
+      b.stroke();
+    }
 
     // Recessed circular vault pit around the outer collector rings
     const pitGrad = b.createRadialGradient(cx, cy, S * 0.25, cx, cy, S * 1.08);
@@ -713,7 +738,35 @@
         nx,
         ny,
         flash: 0,
+        isLaneWall: false,
       });
+    }
+
+    // Level 2: 2 split-lane divider rails creating Lane A (left) and Lane B (right)
+    if (state.level === 2) {
+      const yInner = S * 0.48;
+      const yOuter = S * 0.90;
+      const xOffset = S * 0.065;
+      // Top split-lane divider pair
+      state.bumpers.push(
+        {
+          x1: cx - xOffset, y1: cy - yInner, x2: cx - xOffset, y2: cy - yOuter,
+          mx: cx - xOffset, my: cy - (yInner + yOuter) * 0.5, nx: -1, ny: 0, flash: 0, isLaneWall: true,
+        },
+        {
+          x1: cx + xOffset, y1: cy - yInner, x2: cx + xOffset, y2: cy - yOuter,
+          mx: cx + xOffset, my: cy - (yInner + yOuter) * 0.5, nx: 1, ny: 0, flash: 0, isLaneWall: true,
+        },
+        // Bottom split-lane divider pair
+        {
+          x1: cx - xOffset, y1: cy + yInner, x2: cx - xOffset, y2: cy + yOuter,
+          mx: cx - xOffset, my: cy + (yInner + yOuter) * 0.5, nx: -1, ny: 0, flash: 0, isLaneWall: true,
+        },
+        {
+          x1: cx + xOffset, y1: cy + yInner, x2: cx + xOffset, y2: cy + yOuter,
+          mx: cx + xOffset, my: cy + (yInner + yOuter) * 0.5, nx: 1, ny: 0, flash: 0, isLaneWall: true,
+        }
+      );
     }
   }
 
@@ -1201,7 +1254,7 @@
 
   function startGame(targetLevel = state.level) {
     sound.playStart();
-    state.level = targetLevel === 2 && state.level2Unlocked ? 2 : 1;
+    state.level = targetLevel === 2 ? 2 : 1;
     state.victory = false;
     state.bankShots = 0;
     state.mode = 'playing';
@@ -1234,6 +1287,7 @@
     state.innerRing.flash = [0.6, 0.6, 0.6];
     state.outerRing.flash = [0.4, 0.4, 0.4];
 
+    buildVaultBackdrop();
     buildBumpers();
     seedTumblers();
     spawnShockwave(cx, cy, S * GEO.drumInner, S * 1.04, state.level === 2 ? '#b9fff0' : '#38e8ff', 3.5, 0.52);
@@ -1807,8 +1861,8 @@
       ctx.lineTo(b.x2, b.y2);
       ctx.stroke();
 
-      ctx.strokeStyle = b.flash > 0.15 ? '#ffffff' : (state.level === 2 ? '#b9fff0' : '#38e8ff');
-      ctx.lineWidth = 3.2;
+      ctx.strokeStyle = b.flash > 0.15 ? '#ffffff' : (b.isLaneWall ? '#7ce8ff' : (state.level === 2 ? '#b9fff0' : '#38e8ff'));
+      ctx.lineWidth = b.isLaneWall ? 2.6 : 3.2;
       ctx.beginPath();
       ctx.moveTo(b.x1, b.y1);
       ctx.lineTo(b.x2, b.y2);
@@ -1820,6 +1874,18 @@
       ctx.arc(b.x2, b.y2, 2.2, 0, TAU);
       ctx.fill();
 
+      ctx.restore();
+    }
+
+    // Subtle Lane A / Lane B diegetic labels in Level 2
+    if (state.level === 2) {
+      ctx.save();
+      ctx.font = '800 10px "Cascadia Code", "Consolas", ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(185, 255, 240, 0.55)';
+      ctx.fillText('LANE A', cx - S * 0.56, cy - S * 0.96);
+      ctx.fillText('LANE B', cx + S * 0.56, cy - S * 0.96);
       ctx.restore();
     }
   }
@@ -2724,12 +2790,33 @@
     toggleMute();
   });
 
+  function updateLevelButtons() {
+    ui.selectLvl1Btn.style.borderColor = state.level === 1 ? 'rgba(56,232,255,0.85)' : '';
+    ui.selectLvl2Btn.style.borderColor = state.level === 2 ? 'rgba(185,255,240,0.85)' : '';
+  }
+
+  ui.selectLvl1Btn.addEventListener('click', () => {
+    state.level = 1;
+    buildVaultBackdrop();
+    buildBumpers();
+    updateLevelButtons();
+    updateHud();
+  });
+
+  ui.selectLvl2Btn.addEventListener('click', () => {
+    state.level = 2;
+    buildVaultBackdrop();
+    buildBumpers();
+    updateLevelButtons();
+    updateHud();
+  });
+
   ui.restartBtn.addEventListener('click', () => {
     startGame(state.level);
   });
 
   ui.startBtn.addEventListener('click', () => {
-    startGame(1);
+    startGame(state.level);
   });
 
   ui.playAgainBtn.addEventListener('click', () => {
