@@ -1786,13 +1786,35 @@
           }
         }
         if (hitBumper && bestHit) {
-          const dot = p.vx * hitBumper.nx + p.vy * hitBumper.ny;
-          p.vx -= 2 * dot * hitBumper.nx;
-          p.vy -= 2 * dot * hitBumper.ny;
-          const nx = dot < 0 ? hitBumper.nx : -hitBumper.nx;
-          const ny = dot < 0 ? hitBumper.ny : -hitBumper.ny;
-          p.x = bestHit.x + nx * 2.5;
-          p.y = bestHit.y + ny * 2.5;
+          // Ensure unit-length collision normal oriented against incoming velocity
+          const nLen = Math.hypot(hitBumper.nx, hitBumper.ny) || 1;
+          let nx = hitBumper.nx / nLen;
+          let ny = hitBumper.ny / nLen;
+          let vn = p.vx * nx + p.vy * ny;
+          if (vn > 0) {
+            nx = -nx;
+            ny = -ny;
+            vn = -vn;
+          }
+
+          // Controlled bounce restitution: angled bumpers lively (0.94), lane walls damped (0.88)
+          const restitution = hitBumper.isLaneWall ? 0.88 : 0.94;
+          const vtX = p.vx - vn * nx;
+          const vtY = p.vy - vn * ny;
+          p.vx = vtX - vn * restitution * nx;
+          p.vy = vtY - vn * restitution * ny;
+
+          // Keep a clean minimum projectile speed so rebounds never stall
+          const minSpd = S * 1.15;
+          const curSpd = Math.hypot(p.vx, p.vy) || 1;
+          if (curSpd < minSpd) {
+            p.vx = (p.vx / curSpd) * minSpd;
+            p.vy = (p.vy / curSpd) * minSpd;
+          }
+
+          // Separate cleanly along contact normal to prevent re-intersection
+          p.x = bestHit.x + nx * 3.0;
+          p.y = bestHit.y + ny * 3.0;
           p.bounces += 1;
           hitBumper.flash = 1.0;
           state.shake = Math.max(state.shake, 3.0);
