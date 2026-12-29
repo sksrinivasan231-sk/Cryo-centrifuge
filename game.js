@@ -691,6 +691,7 @@
     tumblers: [],     // mixed ores tumbling inside drum
     projectiles: [],  // ejected ores flying radially / rebounding off bumpers
     bumpers: [],      // angled cryogenic deflector walls
+    fractures: [],    // brittle frost fracture hazard zones with visible cracks
     particles: [],
     shockwaves: [],
     popups: [],
@@ -1333,6 +1334,49 @@
     }
   }
 
+  // ============================================================================
+  // Brittle Frost Fracture Hazard Zones (visible jagged cracks)
+  // ============================================================================
+  function buildFractures() {
+    state.fractures = [];
+    const count = state.level === 2 ? 4 : 2;
+    const rCenter = S * 0.625;
+    const rad = S * (state.level === 2 ? 0.064 : 0.058);
+
+    for (let i = 0; i < count; i++) {
+      const a = (i * TAU) / count + (state.level === 2 ? Math.PI / 4 : Math.PI * 0.25);
+      const fx = cx + Math.cos(a) * rCenter;
+      const fy = cy + Math.sin(a) * rCenter;
+      // Pre-generate deterministic jagged ice-crack spokes
+      const spokes = [];
+      const spokeCount = 6;
+      for (let k = 0; k < spokeCount; k++) {
+        const baseA = (k * TAU) / spokeCount + Math.sin(i * 3.1 + k * 1.7) * 0.25;
+        const pts = [{ x: 0, y: 0 }];
+        let px = 0;
+        let py = 0;
+        let ang = baseA;
+        for (let seg = 0; seg < 3; seg++) {
+          const len = rad * (0.28 + ((k * 7 + seg * 11) % 10) * 0.015);
+          ang += Math.sin(i * 2.3 + k * 1.9 + seg * 2.7) * 0.36;
+          px += Math.cos(ang) * len;
+          py += Math.sin(ang) * len;
+          pts.push({ x: px, y: py });
+        }
+        spokes.push(pts);
+      }
+      state.fractures.push({
+        x: fx,
+        y: fy,
+        r: rad,
+        integrity: 2, // 2 hits to shatter
+        flash: 0,
+        shattered: false,
+        spokes,
+      });
+    }
+  }
+
   function startGame(targetLevel = state.level) {
     sound.playStart();
     state.level = targetLevel === 2 ? 2 : 1;
@@ -1370,6 +1414,7 @@
 
     buildVaultBackdrop();
     buildBumpers();
+    buildFractures();
     seedTumblers();
     if (state.level === 2) {
       state.drumAngle = Math.PI; // Lane A starts aimed left
@@ -1579,6 +1624,9 @@
 
     for (let i = 0; i < state.bumpers.length; i++) {
       state.bumpers[i].flash *= Math.pow(0.04, dt);
+    }
+    for (let i = 0; i < state.fractures.length; i++) {
+      state.fractures[i].flash *= Math.pow(0.04, dt);
     }
 
     state.innerRing.speed = lerp(state.innerRing.speed, innerTargetSpeed, 1 - Math.exp(-dt * 4));
@@ -1851,6 +1899,43 @@
         }
       }
 
+      // Check brittle frost fracture hazard zones
+      let hitFracture = false;
+      for (let f = 0; f < state.fractures.length; f++) {
+        const fr = state.fractures[f];
+        if (fr.shattered) continue;
+        const d = Math.hypot(p.x - fr.x, p.y - fr.y);
+        if (d <= fr.r) {
+          fr.flash = 1.0;
+          fr.integrity -= 1;
+          if (fr.integrity <= 0) {
+            fr.shattered = true;
+            spawnBurst(fr.x, fr.y, '#d6fbff', 20, 0, Math.PI, 210, 0.52);
+            spawnShockwave(fr.x, fr.y, 6, fr.r * 2.1, '#a8f0ff', 3, 0.4);
+          } else {
+            spawnBurst(p.x, p.y, '#9beeff', 12, p.angle + Math.PI, 1.3, 165, 0.38);
+          }
+
+          if (p.type === 'slag') {
+            state.score += 120;
+            spawnPopup(fr.x, fr.y - 8, 'SHATTER +120', '#b9fff0', '', 0.98);
+            sound.playVent();
+          } else {
+            state.combo = 1;
+            state.timeLeft = Math.max(0, state.timeLeft - 2.0);
+            state.shake = Math.max(state.shake, 8);
+            state.flashOverlay = 0.18;
+            state.flashColor = '255, 92, 82';
+            spawnPopup(p.x, p.y - 8, 'FRACTURE!', '#ff897c', '-2.0s', 1.02);
+            sound.playError(true);
+          }
+          state.projectiles.splice(i, 1);
+          hitFracture = true;
+          break;
+        }
+      }
+      if (hitFracture) continue;
+
       // Outer containment wall
       if (p.r >= wallR - 4) {
         resolveWallHit(p);
@@ -1895,8 +1980,9 @@
     // 6. Inner Collector Ring (player-controlled sorting bays)
     drawCollectorRing(state.innerRing, S * GEO.innerIn, S * GEO.innerOut, GEO.innerBaySpan, false, prediction);
 
-    // 6b. Angled Cryo-Bumper Deflector Walls
+    // 6b. Angled Cryo-Bumper Deflector Walls & Brittle Frost Fractures
     drawBumpers();
+    drawFractures();
 
     // 7. Central Centrifuge (drum, mixed tumbling ores, stator fins, nozzle, coolant arc)
     drawCentrifuge();
@@ -2040,6 +2126,60 @@
       ctx.fillStyle = 'rgba(185, 255, 240, 0.55)';
       ctx.fillText('LANE A', cx - S * 0.56, cy - S * 0.96);
       ctx.fillText('LANE B', cx + S * 0.56, cy - S * 0.96);
+      ctx.restore();
+    }
+  }
+
+  function drawFractures() {
+    for (let i = 0; i < state.fractures.length; i++) {
+      const fr = state.fractures[i];
+      if (fr.shattered) continue;
+      ctx.save();
+      ctx.translate(fr.x, fr.y);
+
+      const pulse = 0.65 + 0.35 * Math.sin(state.time * 4.2 + i * 1.9);
+      // Dangerous brittle zone halo
+      const g = ctx.createRadialGradient(0, 0, fr.r * 0.12, 0, 0, fr.r);
+      g.addColorStop(0, fr.flash > 0.1 ? 'rgba(255, 110, 96, 0.42)' : 'rgba(185, 240, 255, 0.22)');
+      g.addColorStop(0.7, fr.integrity === 1 ? 'rgba(255, 86, 72, 0.24)' : 'rgba(86, 200, 235, 0.12)');
+      g.addColorStop(1, 'rgba(255, 76, 59, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, 0, fr.r, 0, TAU);
+      ctx.fill();
+
+      // Dashed hazard boundary ring
+      ctx.setLineDash([5, 5]);
+      ctx.strokeStyle = fr.integrity === 1
+        ? `rgba(255, 108, 92, ${(0.55 + pulse * 0.35).toFixed(3)})`
+        : `rgba(155, 232, 255, ${(0.35 + pulse * 0.25).toFixed(3)})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, fr.r, 0, TAU);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Visible jagged frost fracture crack spokes
+      ctx.strokeStyle = fr.flash > 0.15 ? '#ffffff' : (fr.integrity === 1 ? '#ffb8b0' : '#d6f8ff');
+      ctx.lineWidth = fr.integrity === 1 ? 2.1 : 1.4;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (let k = 0; k < fr.spokes.length; k++) {
+        const pts = fr.spokes[k];
+        ctx.beginPath();
+        for (let s = 0; s < pts.length; s++) {
+          if (s === 0) ctx.moveTo(pts[s].x, pts[s].y);
+          else ctx.lineTo(pts[s].x, pts[s].y);
+        }
+        ctx.stroke();
+      }
+
+      // Central brittle impact core
+      ctx.fillStyle = fr.integrity === 1 ? '#ff7c6e' : '#ffffff';
+      ctx.beginPath();
+      ctx.arc(0, 0, fr.integrity === 1 ? 3.2 : 2.2, 0, TAU);
+      ctx.fill();
+
       ctx.restore();
     }
   }
@@ -3004,6 +3144,7 @@
     state.level = 1;
     buildVaultBackdrop();
     buildBumpers();
+    buildFractures();
     updateLevelButtons();
     updateHud();
   });
@@ -3012,6 +3153,7 @@
     state.level = 2;
     buildVaultBackdrop();
     buildBumpers();
+    buildFractures();
     updateLevelButtons();
     updateHud();
   });
@@ -3035,6 +3177,7 @@
   window.addEventListener('resize', () => {
     computeLayout();
     buildBumpers();
+    buildFractures();
   });
 
   // ============================================================================
@@ -3053,6 +3196,7 @@
   // Initialize & Launch
   computeLayout();
   buildBumpers();
+  buildFractures();
   initAtmosphere();
   seedTumblers();
   updateHud();
