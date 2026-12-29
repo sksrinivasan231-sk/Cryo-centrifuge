@@ -273,6 +273,15 @@
       this.noise(0.04, 3400, 2.5, 0.03, 'highpass');
     }
 
+    playRatchet(speedNorm = 0.5) {
+      const f = 140 + speedNorm * 190;
+      this.tone(f, f * 0.6, 0.028, 'square', 0.012 + speedNorm * 0.014);
+    }
+
+    playBrakeHiss() {
+      this.noise(0.22, 1800, 1.1, 0.038, 'bandpass');
+    }
+
     playTick(urgent = false) {
       this.tone(urgent ? 880 : 660, urgent ? 820 : 620, 0.075, 'sine', urgent ? 0.045 : 0.025);
     }
@@ -1588,6 +1597,7 @@
     // Cryo-Brake (slows the outer collector rings for precision alignment)
     const progress = clamp(1 - state.timeLeft / ROUND_DURATION, 0, 1);
     const wantBrake = state.mode === 'playing' && state.keys.brake && state.coolant > 0.04;
+    if (wantBrake && !state.braking) sound.playBrakeHiss();
     state.braking = wantBrake;
 
     if (wantBrake) {
@@ -1670,6 +1680,22 @@
     // Smooth vortex swirl velocity inside the drum, driven by real drum angular velocity
     const swirlTarget = state.drumAngularVel + (Math.abs(state.drumAngularVel) < 0.25 ? 0.55 : 0);
     state.drumSpeed = lerp(state.drumSpeed, swirlTarget, 1 - Math.exp(-dt * 6));
+
+    // Mechanical spin feedback: emit subtle ice sparks & soft bearing clicks at high RPM
+    const spinAbs = Math.abs(state.drumAngularVel);
+    if (state.mode === 'playing' && spinAbs > 1.8) {
+      const speedNorm = clamp(spinAbs / 8.2, 0, 1);
+      if (Math.random() < dt * (8 + speedNorm * 18)) {
+        const sparkAng = state.drumAngle + Math.PI + rand(-0.6, 0.6);
+        const sx = cx + Math.cos(sparkAng) * (S * GEO.drumOuter);
+        const sy = cy + Math.sin(sparkAng) * (S * GEO.drumOuter);
+        const tangent = sparkAng + (state.drumAngularVel > 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
+        spawnBurst(sx, sy, speedNorm > 0.65 ? '#e6fbff' : '#5ef0ff', 1, tangent, 0.35, 95 + speedNorm * 90, 0.28);
+      }
+      if (Math.random() < dt * (4 + speedNorm * 10)) {
+        sound.playRatchet(speedNorm);
+      }
+    }
 
     // Gentle opposing orbital drift on the two outer collector rings
     const lvlBoost = state.level === 2 ? 1.32 : 1.0;
@@ -2665,14 +2691,16 @@
       cy - Math.sin(state.drumAngle) * recoil
     );
 
-    // Outer ambient glow beneath drum
-    const drumGlow = ctx.createRadialGradient(0, 0, rIn * 0.7, 0, 0, rOut * 1.24);
-    drumGlow.addColorStop(0, 'rgba(56, 232, 255, 0.16)');
-    drumGlow.addColorStop(0.65, state.braking ? 'rgba(130, 240, 255, 0.28)' : 'rgba(56, 232, 255, 0.12)');
+    // Outer ambient glowing reactor aura beneath drum (pulses softly & brightens with RPM)
+    const glowSpin = clamp(Math.abs(state.drumAngularVel) / 6.5, 0, 1);
+    const glowPulse = 0.85 + 0.15 * Math.sin(state.time * 3.5);
+    const drumGlow = ctx.createRadialGradient(0, 0, rIn * 0.55, 0, 0, rOut * (1.26 + glowSpin * 0.1));
+    drumGlow.addColorStop(0, `rgba(120, 240, 255, ${((0.18 + glowSpin * 0.22) * glowPulse).toFixed(3)})`);
+    drumGlow.addColorStop(0.6, state.braking ? 'rgba(185, 255, 240, 0.32)' : `rgba(56, 232, 255, ${(0.14 + glowSpin * 0.16).toFixed(3)})`);
     drumGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = drumGlow;
     ctx.beginPath();
-    ctx.arc(0, 0, rOut * 1.24, 0, TAU);
+    ctx.arc(0, 0, rOut * (1.26 + glowSpin * 0.1), 0, TAU);
     ctx.fill();
 
     // Drum interior frosted chamber
