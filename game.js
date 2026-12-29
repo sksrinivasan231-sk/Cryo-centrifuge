@@ -305,8 +305,18 @@
     comboVal: document.getElementById('comboVal'),
     comboCard: document.getElementById('comboCard'),
     bestVal: document.getElementById('bestVal'),
-    goalLabel: document.getElementById('goalLabel'),
-    goalVal: document.getElementById('goalVal'),
+    levelVal: document.getElementById('levelVal'),
+    levelName: document.getElementById('levelName'),
+    targetCurrent: document.getElementById('targetCurrent'),
+    targetGoal: document.getElementById('targetGoal'),
+    targetLevelLabel: document.getElementById('targetLevelLabel'),
+    targetPercent: document.getElementById('targetPercent'),
+    targetFill: document.getElementById('targetFill'),
+    targetTrack: document.getElementById('targetTrack'),
+    targetCard: document.querySelector('.target-card'),
+    hazardCard: document.getElementById('hazardCard'),
+    hazardStatus: document.getElementById('hazardStatus'),
+    hazardDetail: document.getElementById('hazardDetail'),
     timerVal: document.getElementById('timerVal'),
     teleFracture: document.getElementById('teleFracture'),
     telePower: document.getElementById('telePower'),
@@ -1354,8 +1364,17 @@
     ui.comboCard.classList.toggle('hot', state.combo >= 3);
     ui.comboCard.classList.toggle('pop', state.comboPopTimer > 0);
     ui.bestVal.textContent = Math.max(state.best, state.score).toLocaleString();
-    ui.goalLabel.textContent = `LVL ${state.level} GOAL`;
-    ui.goalVal.textContent = LEVEL_GOALS[state.level].toLocaleString();
+    const goal = LEVEL_GOALS[state.level];
+    const targetPct = Math.min(100, Math.round((state.score / goal) * 100));
+    ui.levelVal.textContent = state.level;
+    ui.levelName.textContent = state.level === 2 ? 'DEEP CORE' : 'FROST VAULT';
+    ui.targetLevelLabel.textContent = `LVL ${state.level} TARGET`;
+    ui.targetCurrent.textContent = state.score.toLocaleString();
+    ui.targetGoal.textContent = goal.toLocaleString();
+    ui.targetPercent.textContent = `${targetPct}%`;
+    ui.targetFill.style.width = `${targetPct}%`;
+    ui.targetTrack.setAttribute('aria-valuenow', targetPct);
+    ui.targetCard.classList.toggle('complete', state.score >= goal);
 
     const t = Math.max(0, state.timeLeft);
     ui.timerVal.textContent = t.toFixed(1);
@@ -1375,11 +1394,20 @@
       if (fr.phase === 'active') activeCount += 1;
       else if (fr.phase === 'warning') warnCount += 1;
     }
+    ui.hazardCard.classList.remove('warning', 'critical');
     if (activeCount > 0) {
+      ui.hazardStatus.textContent = 'CRITICAL';
+      ui.hazardDetail.textContent = `${activeCount} FRACTURE${activeCount === 1 ? '' : 'S'} ACTIVE`;
+      ui.hazardCard.classList.add('critical');
       ui.teleFracture.innerHTML = `FRACTURE: <strong style="color:#ff897c">ACTIVE (${activeCount})</strong>`;
     } else if (warnCount > 0) {
+      ui.hazardStatus.textContent = 'WARNING';
+      ui.hazardDetail.textContent = `${warnCount} FRACTURE${warnCount === 1 ? '' : 'S'} IMMINENT`;
+      ui.hazardCard.classList.add('warning');
       ui.teleFracture.innerHTML = `FRACTURE: <strong style="color:#ffb53d">WARN (${warnCount})</strong>`;
     } else {
+      ui.hazardStatus.textContent = 'SAFE';
+      ui.hazardDetail.textContent = 'NO FRACTURES';
       ui.teleFracture.innerHTML = 'FRACTURE: <strong style="color:#b9fff0">SAFE</strong>';
     }
 

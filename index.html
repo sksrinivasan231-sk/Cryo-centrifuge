@@ -21,13 +21,28 @@
           <span class="hud-label">MULT</span>
           <span class="hud-value combo-value" id="comboVal">×1</span>
         </div>
-        <div class="hud-card best-card">
-          <span class="hud-label" id="goalLabel">LVL 1 GOAL</span>
-          <span class="hud-value best-value" id="goalVal">1,500</span>
+        <div class="hud-card level-card">
+          <span class="hud-label">LEVEL</span>
+          <span class="hud-value level-value" id="levelVal">1</span>
+          <span class="level-name" id="levelName">FROST VAULT</span>
         </div>
         <div class="hud-card best-card">
           <span class="hud-label">BEST</span>
           <span class="hud-value best-value" id="bestVal">0</span>
+        </div>
+        <div class="hud-card target-card">
+          <div class="target-heading">
+            <span class="hud-label" id="targetLevelLabel">LVL 1 TARGET</span>
+            <span class="target-percent" id="targetPercent">0%</span>
+          </div>
+          <div class="target-values">
+            <span id="targetCurrent">0</span>
+            <span class="target-divider">/</span>
+            <span id="targetGoal">1,500</span>
+          </div>
+          <div class="target-track" role="progressbar" aria-label="Target progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="targetTrack">
+            <span class="target-fill" id="targetFill"></span>
+          </div>
         </div>
       </div>
 
@@ -40,6 +55,11 @@
       </div>
 
       <div class="hud-group hud-right">
+        <div class="hud-card hazard-card" id="hazardCard">
+          <span class="hud-label">HAZARD STATUS</span>
+          <span class="hazard-value" id="hazardStatus">SAFE</span>
+          <span class="hazard-detail" id="hazardDetail">NO FRACTURES</span>
+        </div>
         <div class="hud-card flush-card" title="Fill all 3 inner bays for a Cryo Flush bonus">
           <span class="hud-label">FLUSH</span>
           <div class="flush-pips" id="flushPips">
